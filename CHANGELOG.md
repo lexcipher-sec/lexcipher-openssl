@@ -7,6 +7,53 @@ schema and the CLI may change in minor releases.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-04
+
+### Added
+
+- **Legacy-API guard** (`liblexcipher_guard.so`, new crate `lexcipher-guard`). OpenSSL 3
+  still runs its deprecated low-level APIs inside libcrypto, outside every provider, so
+  `MD5_Init`, `HMAC_Init_ex` with a short key, `AES_set_encrypt_key(…, 128, …)` or
+  `RSA_generate_key_ex(…, 2048, …)` worked even under a deny policy (and under the stock
+  FIPS provider). The guard is preloaded through `/etc/ld.so.preload` and:
+  - applies the policy to the legacy digest, HMAC, symmetric key-setup, RSA, EC
+    (ECDSA / ECDH), DSA and DH functions, with the same table modes and RSA / EC / HMAC
+    rules as the provider and the same audit events;
+  - refuses `OSSL_PROVIDER_load` / `try_load` / `_ex` of `default`, `legacy`, `fips` or any
+    provider outside an allowlist (extendable in `/etc/lexcipher/providers.allow`), plus
+    `OSSL_PROVIDER_add_builtin` and `OSSL_PROVIDER_set_default_search_path`;
+  - pins `OPENSSL_CONF` to `/etc/lexcipher/openssl.cnf`, ignores `OPENSSL_MODULES`,
+    `OPENSSL_ENGINES`, `OPENSSL_INIT_NO_LOAD_CONFIG` and init-time config file overrides,
+    loads the lexcipher configuration into every new `OSSL_LIB_CTX`, and stops the process
+    if an application-loaded configuration activates `default`, `legacy` or `fips`;
+  - interposes `dlsym`, so `dlopen` + `dlsym` callers (Python `ctypes`, JNI) get the
+    guarded functions;
+  - refuses `ENGINE_by_id`;
+  - verifies `policy.bin` itself against the compiled-in trust anchors and fails closed
+    without a valid policy. It does not link libcrypto.
+- `lexcipherctl guard enable|disable|status`: manages the guard's `/etc/ld.so.preload`
+  entry atomically; `enable` requires an installed policy.
+- `lexcipherctl validate` / `build` warn about denials that are known to break common
+  software: `AES-256-CBC` (OpenSSL's TLS session-ticket encryption), `SHA1` (tools that
+  use SHA-1 as an identifier, such as apk-tools 2.x) and `SHA2-224` (for example pip).
+- `tests/integration/guard.sh`: a C program and Python checks for every legacy path and
+  bypass, run with and without the guard, in CI on EL10 and Wolfi (OpenSSL 3.6, 4.0).
+
+### Changed
+
+- Packages and tarballs ship `liblexcipher_guard.so` (`/usr/lib/lexcipher/`). It stays
+  off until `lexcipherctl guard enable`.
+- `tools/check-release-so.sh` also checks the guard (no test hooks, no TEST-ONLY anchor,
+  no libcrypto dependency).
+
+### Known limitations
+
+- The guard can't reach statically linked OpenSSL copies (for example Python builds or
+  wheels that bundle OpenSSL), programs with their own crypto code, or code that
+  deliberately unhooks it from inside the process. `dlvsym` lookups are not interposed.
+- Low-level key setup (`AES_set_encrypt_key`, …) only knows the cipher family and key
+  size, not the mode: it is allowed when any mode of that family and size is allowed.
+
 ## [0.1.0] - 2026-12-03
 
 First public pre-release.
@@ -54,5 +101,6 @@ First public pre-release.
   so not every operation-level rule applies to them. `tests/integration/pkcs11.sh`
   reports these as known gaps.
 
-[Unreleased]: https://github.com/lexcipher-sec/lexcipher-openssl/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/lexcipher-sec/lexcipher-openssl/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/lexcipher-sec/lexcipher-openssl/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/lexcipher-sec/lexcipher-openssl/releases/tag/v0.1.0

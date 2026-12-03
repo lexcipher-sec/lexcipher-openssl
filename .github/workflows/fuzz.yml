@@ -1,0 +1,36 @@
+# libFuzzer (cargo-fuzz) on the policy.bin parser, semantic checks and evaluators.
+# The parser runs in every OpenSSL process before the signature is checked.
+name: fuzz
+on:
+  pull_request:
+    paths: [crates/lexcipher-format/**, fuzz/**, .github/workflows/fuzz.yml]
+  push:
+    branches: [main]
+    paths: [crates/lexcipher-format/**, fuzz/**, .github/workflows/fuzz.yml]
+  schedule:
+    - cron: "40 3 * * 1"   # weekly, longer run
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fuzz:
+    name: fuzz (policy_bin)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_FUZZ_VERSION: 0.13.2
+      SECONDS_TO_RUN: ${{ github.event_name == 'schedule' && 1800 || 180 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with: { toolchain: nightly }
+      - run: cargo install cargo-fuzz --locked --version "$CARGO_FUZZ_VERSION"
+      - name: Run policy_bin
+        run: |
+          cargo +nightly fuzz run policy_bin fuzz/corpus/policy_bin -- \
+            -max_total_time="$SECONDS_TO_RUN" -max_len=8192 -print_final_stats=1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts/

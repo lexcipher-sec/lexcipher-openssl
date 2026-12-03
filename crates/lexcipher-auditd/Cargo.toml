@@ -1,0 +1,16 @@
+[package]
+name = "lexcipher-auditd"
+description = "Collector for lexcipher provider audit events"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+libc.workspace = true
+serde_json = "1"
+sha2 = "0.10"
+
+[lints]
+workspace = true

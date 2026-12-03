@@ -1,0 +1,14 @@
+name: Feature request
+description: Propose a new rule, check or integration.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes: { label: Problem, description: "What can't you enforce or observe today?" }
+    validations: { required: true }
+  - type: textarea
+    id: proposal
+    attributes: { label: Proposal, description: "What the policy YAML or behaviour would look like." }
+  - type: input
+    id: standard
+    attributes: { label: Standard or control (optional), description: "The requirement this helps implement." }

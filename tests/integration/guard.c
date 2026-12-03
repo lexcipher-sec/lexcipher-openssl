@@ -4,7 +4,10 @@
  * exits non-zero on any FAIL.
  *   guard            run all checks
  *   guard abort-rc4  call RC4_set_key (must abort under the guard)
- *   guard noconfig   OPENSSL_INIT_NO_LOAD_CONFIG, then fetch MD5 (exit 0 = not served) */
+ *   guard noconfig   OPENSSL_INIT_NO_LOAD_CONFIG, then fetch MD5 (exit 0 = not served)
+ *   guard conf FILE  load FILE with CONF_modules_load_file_ex into a new context,
+ *                    then fetch MD5 (exit 0 = not served; the guard aborts instead
+ *                    if FILE manages to activate `default` next to lexcipher) */
 #define OPENSSL_SUPPRESS_DEPRECATED
 #include <dlfcn.h>
 #include <signal.h>
@@ -15,6 +18,7 @@
 #include <unistd.h>
 #include <openssl/aes.h>
 #include <openssl/bn.h>
+#include <openssl/conf.h>
 #include <openssl/crypto.h>
 #include <openssl/ec.h>
 #include <openssl/ecdsa.h>
@@ -54,7 +58,7 @@ static EC_KEY *ec_gen(int nid, int *ok) {
 static int child_status(const char *self, const char *mode) {
     pid_t p = fork();
     if (p == 0) {
-        execl(self, self, mode, (char *)NULL);
+        execl(self, self, mode, getenv("GUARD_TEST_EVIL_CONF"), (char *)NULL);
         _exit(127);
     }
     int st = 0;
@@ -76,6 +80,13 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "noconfig") == 0) {
         OPENSSL_init_crypto(OPENSSL_INIT_NO_LOAD_CONFIG, NULL);
         EVP_MD *m = EVP_MD_fetch(NULL, "MD5", NULL);
+        return m != NULL;
+    }
+    if (argc > 2 && strcmp(argv[1], "conf") == 0) {
+        OSSL_LIB_CTX *c = OSSL_LIB_CTX_new();
+        CONF_modules_load_file_ex(c, argv[2], NULL, 0);
+        EVP_MD *m = EVP_MD_fetch(c, "MD5", NULL);
+        OSSL_LIB_CTX_free(c);
         return m != NULL;
     }
     unsigned char key32[32] = {1}, key16[16] = {1}, out[64];
@@ -147,6 +158,10 @@ int main(int argc, char **argv) {
 
     int st = child_status(argv[0], "noconfig");
     check(WIFEXITED(st) && WEXITSTATUS(st) == 0, "OPENSSL_INIT_NO_LOAD_CONFIG ignored (MD5 still not served)");
+
+    st = child_status(argv[0], "conf");
+    check((WIFEXITED(st) && WEXITSTATUS(st) == 0) || (WIFSIGNALED(st) && WTERMSIG(st) == SIGABRT),
+          "app-loaded config activating default: MD5 still not served");
 
     /* environment */
     const char *conf = getenv("OPENSSL_CONF");

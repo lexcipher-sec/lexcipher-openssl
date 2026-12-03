@@ -1,0 +1,48 @@
+# nfpm: one description for the RPM (EL10) and DEB (Debian 13) packages.
+# Rendered with envsubst before nfpm runs (see .github/workflows/release.yml):
+#   VERSION, ARCH (amd64|arm64), BIN_DIR (cargo release output), MODULES_DIR (ossl-modules path)
+name: lexcipher
+version: ${VERSION}
+arch: ${ARCH}
+platform: linux
+section: admin
+priority: optional
+maintainer: lexcipher-sec <https://github.com/lexcipher-sec>
+description: |
+  OpenSSL 3 provider that enforces one signed crypto policy.
+  lexcipher allows, denies or audits algorithms, key sizes and TLS parameters inside
+  every OpenSSL 3 process, according to a signed policy.bin. Includes the provider,
+  lexcipherctl (policy compiler and installer) and lexcipher-auditd (audit collector).
+vendor: lexcipher-sec
+homepage: https://github.com/lexcipher-sec/lexcipher-openssl
+license: Apache-2.0
+
+overrides:
+  rpm:
+    depends: ["openssl-libs >= 1:3.5"]
+  deb:
+    depends: ["libssl3t64 (>= 3.5)"]
+
+contents:
+  - src: ${BIN_DIR}/liblexcipher_provider.so
+    dst: ${MODULES_DIR}/lexcipher.so
+    file_info: { mode: 0755 }
+  - src: ${BIN_DIR}/lexcipherctl
+    dst: /usr/bin/lexcipherctl
+    file_info: { mode: 0755 }
+  - src: ${BIN_DIR}/lexcipher-auditd
+    dst: /usr/bin/lexcipher-auditd
+    file_info: { mode: 0755 }
+  - src: packaging/lexcipher-auditd.service
+    dst: /usr/lib/systemd/system/lexcipher-auditd.service
+    file_info: { mode: 0644 }
+  - src: examples/
+    dst: /usr/share/doc/lexcipher/examples/
+  - src: README.md
+    dst: /usr/share/doc/lexcipher/README.md
+  - src: LICENSE
+    dst: /usr/share/licenses/lexcipher/LICENSE
+  # Policy directory: root-only; the installed policy is written by `lexcipherctl apply`.
+  - dst: /etc/lexcipher
+    type: dir
+    file_info: { mode: 0755 }

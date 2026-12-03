@@ -1,0 +1,196 @@
+# Release on a version tag (vX.Y.Z): RPM (EL10) and DEB (Debian 13) for amd64 and arm64,
+# binary tarballs, a multi-arch container image on GHCR, SHA256SUMS, build provenance,
+# and a GitHub Release whose notes come from CHANGELOG.md.
+#
+# Release builds embed the PRODUCTION policy-signing anchor from the repository variable
+# LEXCIPHER_RELEASE_ANCHORS (public key; the private key never touches CI). Without it,
+# the release fails: a release must never trust the TEST-ONLY key.
+name: release
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  # Dry run on PRs that touch packaging: build, package and install everything, build the
+  # image without pushing, publish nothing. Uses the TEST anchor (never released).
+  pull_request:
+    paths: [packaging/**, Containerfile, .github/workflows/release.yml, Cargo.toml, Cargo.lock]
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  CARGO_TERM_COLOR: always
+  NFPM_VERSION: "2.49.0"
+jobs:
+  build:
+    name: build (${{ matrix.distro }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { distro: el10, image: "almalinux:10", runner: ubuntu-24.04, arch: amd64, pkg: rpm, modules: /usr/lib64/ossl-modules }
+          - { distro: el10, image: "almalinux:10", runner: ubuntu-24.04-arm, arch: arm64, pkg: rpm, modules: /usr/lib64/ossl-modules }
+          - { distro: debian13, image: "debian:13", runner: ubuntu-24.04, arch: amd64, pkg: deb, modules: /usr/lib/x86_64-linux-gnu/ossl-modules }
+          - { distro: debian13, image: "debian:13", runner: ubuntu-24.04-arm, arch: arm64, pkg: deb, modules: /usr/lib/aarch64-linux-gnu/ossl-modules }
+    steps:
+      - name: Install build dependencies
+        run: |
+          if command -v dnf >/dev/null; then
+            dnf -y -q install gcc openssl openssl-devel pkgconf-pkg-config git binutils gettext tar gzip
+          else
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gcc libc6-dev libssl-dev openssl pkg-config git binutils gettext-base curl ca-certificates
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Version from tag
+        run: |
+          cargo_v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            v="${GITHUB_REF_NAME#v}"
+            [ "$v" = "$cargo_v" ] || { echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $cargo_v"; exit 1; }
+          else
+            v="$cargo_v"
+          fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+      - name: Dry run (PR) - TEST anchor, nothing is published
+        if: github.event_name == 'pull_request'
+        run: echo "LEXCIPHER_TRUST_ANCHORS=$GITHUB_WORKSPACE/tests/keys/TEST-ONLY-anchors.hex" >> "$GITHUB_ENV"
+      - name: Production trust anchor
+        if: github.event_name != 'pull_request'
+        env:
+          ANCHORS: ${{ vars.LEXCIPHER_RELEASE_ANCHORS }}
+        run: |
+          [ -n "$ANCHORS" ] || { echo "::error::LEXCIPHER_RELEASE_ANCHORS is not set"; exit 1; }
+          printf '%s\n' "$ANCHORS" > "$RUNNER_TEMP/anchors.hex"
+          echo "LEXCIPHER_TRUST_ANCHORS=$RUNNER_TEMP/anchors.hex" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Build
+        run: cargo build --release --locked -p lexcipher-provider -p lexcipherctl -p lexcipher-auditd
+      - name: Release artifact check (no test hooks, no TEST-ONLY anchor)
+        if: github.event_name != 'pull_request'
+        run: tools/check-release-so.sh target/release/liblexcipher_provider.so
+      - name: Package
+        env:
+          ARCH: ${{ matrix.arch }}
+          MODULES_DIR: ${{ matrix.modules }}
+        run: |
+          case "$ARCH" in amd64) na=x86_64; sum=2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7 ;;
+                          arm64) na=arm64;  sum=d4eee71839e92c68cbd3b101640bad32d2856fc551acae0635be9118e48c9d9c ;; esac
+          f="nfpm_${NFPM_VERSION}_Linux_${na}.tar.gz"
+          curl -fsSLo "$RUNNER_TEMP/$f" "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/$f"
+          echo "$sum  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP" nfpm
+          export BIN_DIR="$PWD/target/release"
+          mkdir -p dist
+          envsubst '$VERSION $ARCH $BIN_DIR $MODULES_DIR' < packaging/nfpm.yaml > "$RUNNER_TEMP/nfpm.yaml"
+          "$RUNNER_TEMP/nfpm" package -f "$RUNNER_TEMP/nfpm.yaml" -p "${{ matrix.pkg }}" -t dist/
+          t="lexcipher-${VERSION}-linux-${ARCH}-${{ matrix.distro }}"
+          mkdir -p "$RUNNER_TEMP/$t"
+          cp target/release/liblexcipher_provider.so "$RUNNER_TEMP/$t/lexcipher.so"
+          cp target/release/lexcipherctl target/release/lexcipher-auditd packaging/lexcipher-auditd.service README.md LICENSE "$RUNNER_TEMP/$t/"
+          cp -r examples "$RUNNER_TEMP/$t/"
+          tar -czf "dist/$t.tar.gz" -C "$RUNNER_TEMP" "$t"
+          ls -la dist
+      - name: Install the package on this clean system
+        run: |
+          if [ "${{ matrix.pkg }}" = rpm ]; then dnf -y -q install ./dist/*.rpm; else apt-get install -y -qq ./dist/*.deb; fi
+          lexcipherctl validate /usr/share/doc/lexcipher/examples/strict.yaml
+          test -f "${{ matrix.modules }}/lexcipher.so"
+          lexcipher-auditd 2>&1 | grep -q usage
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dist-${{ matrix.distro }}-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+
+  image:
+    name: container image
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { pattern: dist-el10-*, path: dist, merge-multiple: true }
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+      - id: push
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: Containerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: mode=max
+          sbom: true
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        if: github.event_name != 'pull_request'
+        with:
+          subject-name: ghcr.io/${{ github.repository }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+  publish:
+    name: GitHub Release
+    if: github.event_name != 'pull_request'
+    needs: [build, image]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { pattern: dist-*, path: dist, merge-multiple: true }
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: dist/*
+      - name: Release notes from CHANGELOG.md
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          awk -v v="$v" '$0 ~ "^## \\[" v "\\]" {p=1; next} /^## \[/ {p=0} p' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "::error::no CHANGELOG.md section for $v"; exit 1; }
+          cat >> notes.md <<NOTES
+
+          ## Install
+
+          | System | Package |
+          |---|---|
+          | EL10 (AlmaLinux / Rocky / RHEL 10) | \`dnf install ./lexcipher-${v}-1.<x86_64\|aarch64>.rpm\` |
+          | Debian 13 | \`apt install ./lexcipher_${v}_<amd64\|arm64>.deb\` |
+          | Container | \`docker pull ghcr.io/${GITHUB_REPOSITORY}:${v}\` |
+
+          Verify a download: \`sha256sum -c SHA256SUMS --ignore-missing\` and
+          \`gh attestation verify <file> -R ${GITHUB_REPOSITORY}\`.
+          NOTES
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pre=""; case "$GITHUB_REF_NAME" in v0.*|*-*) pre="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes-file notes.md --verify-tag $pre

@@ -144,6 +144,7 @@ They are examples, not compliance claims: map each rule to the standard you foll
 cargo test --workspace --features lexcipher-provider/dev,lexcipher-guard/dev
 tests/all.sh                        # integration suites against the local OpenSSL
 tests/integration/guard.sh          # legacy APIs and bypasses, with and without the guard
+cargo +nightly fuzz run policy_bin  # libFuzzer on the policy.bin parser (needs cargo-fuzz)
 tests/containers/run.sh el10        # EL10: default + FIPS backends, pkcs11, valgrind, apply
 tests/containers/run.sh 3.6         # Wolfi with OpenSSL 3.6 (also: 4.0)
 ```

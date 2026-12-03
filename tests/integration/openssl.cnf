@@ -1,0 +1,32 @@
+# Phase-0 test config: activates lexcipher + base only (no default/fips in the parent ctx).
+# Hand-written equivalent of what `lexcipherctl gen openssl` produces.
+openssl_conf = openssl_init
+config_diagnostics = 1
+
+[openssl_init]
+providers = provider_sect
+alg_section = evp_properties
+
+[evp_properties]
+# default backend: `?provider=lexcipher`
+# fips backend:    `fips=yes,?provider=lexcipher` — hides base's MD5 / SHA-1 (fips=no,
+#                  OpenSSL >= 3.6) from every fetch that doesn't ask for non-FIPS explicitly.
+default_properties = $ENV::LEXCIPHER_PROPS
+
+[provider_sect]
+lexcipher = lexcipher_sect
+guard = guard_sect
+
+[lexcipher_sect]
+module = $ENV::LEXCIPHER_MODULE
+# Prefixed: a bare `default` would be read as a reference to the global [default] section.
+backend = backend:$ENV::LEXCIPHER_BACKEND
+activate = 1
+
+# Fail-closed guard: any activated provider stops libcrypto
+# from auto-loading `default` if lexcipher refuses to initialise.
+#   default backend → `null` (exports nothing; lexcipher itself exports encoders/decoders/store)
+#   fips backend    → `base` (fips.so has no encoders; base exports MD5/SHA-1 on >= 3.6)
+[guard_sect]
+identity = $ENV::LEXCIPHER_GUARD
+activate = 1

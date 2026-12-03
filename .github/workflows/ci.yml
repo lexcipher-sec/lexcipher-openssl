@@ -1,4 +1,4 @@
-# fmt, clippy, unit tests and the release-artifact check.
+# fmt, clippy, unit tests, integration suites and the release-artifact check.
 name: ci
 on:
   push:
@@ -46,11 +46,21 @@ jobs:
           tools/check-release-so.sh target/release/liblexcipher_provider.so
           cargo build --release -p lexcipher-provider --target-dir target/withtest
           ! tools/check-release-so.sh target/withtest/release/liblexcipher_provider.so
+  integration:
+    name: integration (EL10, OpenSSL 3.5)
+    runs-on: ubuntu-24.04
+    container: almalinux:10
+    steps:
+      - run: dnf -y -q install gcc openssl openssl-devel pkgconf-pkg-config git binutils procps-ng diffutils findutils
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # Core suite + every example policy through real `openssl` commands and a TLS handshake.
+      - run: tests/all.sh
   # Single required check for branch protection.
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [lint-unit, release-artifact]
+    needs: [lint-unit, release-artifact, integration]
     runs-on: ubuntu-24.04
     steps:
       - run: '[ "${{ contains(needs.*.result, ''failure'') || contains(needs.*.result, ''cancelled'') }}" = false ]'

@@ -1,0 +1,61 @@
+# Example policy: "transitional". Deny by default, but legacy interop stays usable and
+# logged: RSA-2048 signatures, 3DES, RSA PKCS#1 v1.5 decryption and FFDHE run in `audit`
+# mode while new keys must be RSA >= 3072. A starting point, not a compliance claim.
+schema_version: 1
+profile_id: example-transitional
+epoch: 1
+validity: { days: 90 }
+backend: default
+min_openssl: "3.5"
+default_action: deny
+standard_ref: "lexcipher example: transitional"
+tls:
+  mode: enforce             # provider drops TLS groups / provider sigalgs not listed below
+  min_protocol: TLSv1.2
+  tls13_ciphersuites: [TLS_AES_256_GCM_SHA384, TLS_AES_128_GCM_SHA256, TLS_CHACHA20_POLY1305_SHA256]
+  tls12_ciphers:
+    [ECDHE-ECDSA-AES256-GCM-SHA384, ECDHE-RSA-AES256-GCM-SHA384,
+     ECDHE-ECDSA-AES128-GCM-SHA256, ECDHE-RSA-AES128-GCM-SHA256,
+     ECDHE-ECDSA-CHACHA20-POLY1305, ECDHE-RSA-CHACHA20-POLY1305]
+  groups: [X25519MLKEM768, SecP256r1MLKEM768, x25519, secp256r1, secp384r1, ffdhe3072]
+  signature_algorithms:
+    [ecdsa_secp256r1_sha256, ecdsa_secp384r1_sha384, ed25519,
+     rsa_pss_rsae_sha256, rsa_pss_rsae_sha384, rsa_pkcs1_sha256, rsa_pkcs1_sha384, mldsa65]
+
+crypto:
+  algorithms:
+    digests:
+      allow: [SHA2-256, SHA2-384, SHA2-512, SHA2-512/256, 'SHA3-*', 'SHAKE-*']
+      audit: [SHA1, SHA2-224]
+    ciphers:
+      allow: ['AES-*-GCM', 'AES-*-CCM', 'AES-*-CTR', 'AES-*-CBC', 'AES-*-WRAP*', 'AES-*-XTS',
+              ChaCha20-Poly1305]
+      audit: [DES-EDE3-CBC]            # legacy payment HSM interop: logged, plan retirement
+    macs:      { allow: [HMAC, CMAC, GMAC, POLY1305, 'KMAC-*'] }
+    kdfs:      { allow: [HKDF, 'HKDF-SHA*', TLS13-KDF, TLS1-PRF, PBKDF2, SSKDF, X963KDF,
+                         KBKDF, SSHKDF, X942KDF-ASN1, HMAC-DRBG-KDF] }
+    rand:      { allow: [CTR-DRBG, HASH-DRBG, HMAC-DRBG, SEED-SRC, JITTER] }
+    keymgmt:   { allow: [RSA, RSA-PSS, EC, X25519, ED25519, DH, 'ML-KEM-*', 'ML-DSA-*',
+                         X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024,
+                         HKDF, TLS1-PRF, HMAC, CMAC, POLY1305] }
+    key_exchange: { allow: [ECDH, X25519, DH, HKDF, TLS1-PRF] }
+    signatures:
+      allow: [RSA, 'RSA-SHA2-*', 'RSA-SHA3-*', ECDSA, 'ECDSA-SHA2-*', 'ECDSA-SHA3-*',
+              ED25519, 'ML-DSA-*', HMAC, CMAC]
+      audit: [RSA-SHA1, ECDSA-SHA1]
+    asym_ciphers: { allow: [RSA] }
+    kem:       { allow: ['ML-KEM-*', X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024] }
+    skeymgmt:  { allow: [AES, GENERIC-SECRET] }
+
+  rsa:
+    keygen: { min_bits: 3072, max_bits: 16384, min_e: 65537, mode: enforce }
+    sign:   { min_bits: 2048, paddings: [pss, pkcs1], mode: enforce }
+    verify: { min_bits: 2048, paddings: [pss, pkcs1], mode: enforce }
+    asym_cipher: { min_bits: 2048, paddings: [oaep, pkcs1], mode: audit }
+  ec:
+    keygen:  { curves: [P-256, P-384, P-521], mode: enforce }
+    keyexch: { curves: [P-256, P-384, P-521], mode: enforce }
+  pbkdf2: { min_iterations: 10000, min_salt_len: 16, digests: [SHA2-256, SHA2-512], mode: audit }
+
+audit:
+  enabled: true

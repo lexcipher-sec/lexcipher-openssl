@@ -11,6 +11,7 @@
 //!   lexcipherctl apply <profile.yaml> --policy <signed.bin> [--root DIR] [--module P] [--no-smoke]
 //!   lexcipherctl rollback [--root DIR]
 //!   lexcipherctl status [--root DIR]
+//!   lexcipherctl guard (enable|disable|status) [--root DIR] [--lib P]
 //!
 //! Every rule comes from the YAML profile; nothing is hard-coded here. Release provider
 //! builds accept only policies signed by a compiled-in anchor; `--unsigned`
@@ -18,6 +19,7 @@
 
 mod apply;
 mod compile;
+mod guard;
 mod native;
 // `control` / `standard_ref` are compliance metadata: parsed and type-checked now,
 // kept for reporting, not encoded into policy.bin.
@@ -44,7 +46,8 @@ const USAGE: &str = "usage:
   lexcipherctl gen (openssl-cnf|el-dropin|pmod) <profile.yaml> [--module P] [--policy P]
   lexcipherctl apply <profile.yaml> --policy <signed.bin> [--root DIR] [--module P] [--no-smoke] [--allow-unsigned]
   lexcipherctl rollback [--root DIR]
-  lexcipherctl status [--root DIR]";
+  lexcipherctl status [--root DIR]
+  lexcipherctl guard (enable|disable|status) [--root DIR] [--lib P]   # legacy-API guard via /etc/ld.so.preload";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -63,6 +66,15 @@ fn main() -> ExitCode {
         (Some("apply"), Some(f)) => apply_cmd(f, &args[2..]),
         (Some("rollback"), _) => apply::rollback(&root(&args)),
         (Some("status"), _) => apply::status(&root(&args)),
+        (Some("guard"), Some(what)) => {
+            let lib = flag(&args, "--lib").unwrap_or(guard::DEFAULT_LIB);
+            match what {
+                "enable" => guard::enable(&root(&args), lib),
+                "disable" => guard::disable(&root(&args), lib),
+                "status" => guard::status(&root(&args), lib),
+                _ => Err(USAGE.to_string()),
+            }
+        }
         _ => Err(USAGE.to_string()),
     };
     match r {

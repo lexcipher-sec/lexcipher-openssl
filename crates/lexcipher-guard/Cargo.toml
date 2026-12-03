@@ -1,0 +1,29 @@
+[package]
+name = "lexcipher-guard"
+description = "Preload library that applies the lexcipher policy to OpenSSL's legacy APIs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+# Same trust anchors as the provider (LEXCIPHER_TRUST_ANCHORS).
+build = "../lexcipher-provider/build.rs"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# DEV ONLY, as in lexcipher-provider. Never enabled by packaging; CI checks the shipped .so.
+dev-unsigned-policy = []
+test-policy-path = []      # honour LEXCIPHER_TEST_POLICY_PATH / LEXCIPHER_TEST_GUARD_CONF
+debug-audit-stderr = []
+dev = ["dev-unsigned-policy", "test-policy-path", "debug-audit-stderr"]
+
+# No libcrypto link: the guard is preloaded into every process and resolves OpenSSL
+# symbols at run time, so programs that never use OpenSSL never load it.
+[dependencies]
+lexcipher-format.workspace = true
+libc.workspace = true
+
+[lints]
+workspace = true

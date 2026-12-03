@@ -12,7 +12,8 @@ description: |
   OpenSSL 3 provider that enforces one signed crypto policy.
   lexcipher allows, denies or audits algorithms, key sizes and TLS parameters inside
   every OpenSSL 3 process, according to a signed policy.bin. Includes the provider,
-  lexcipherctl (policy compiler and installer) and lexcipher-auditd (audit collector).
+  the legacy-API guard (liblexcipher_guard.so), lexcipherctl (policy compiler and
+  installer) and lexcipher-auditd (audit collector).
 vendor: lexcipher-sec
 homepage: https://github.com/lexcipher-sec/lexcipher-openssl
 license: Apache-2.0
@@ -26,6 +27,10 @@ overrides:
 contents:
   - src: ${BIN_DIR}/liblexcipher_provider.so
     dst: ${MODULES_DIR}/lexcipher.so
+    file_info: { mode: 0755 }
+  # Legacy-API guard; off until `lexcipherctl guard enable` lists it in /etc/ld.so.preload.
+  - src: ${BIN_DIR}/liblexcipher_guard.so
+    dst: /usr/lib/lexcipher/liblexcipher_guard.so
     file_info: { mode: 0755 }
   - src: ${BIN_DIR}/lexcipherctl
     dst: /usr/bin/lexcipherctl

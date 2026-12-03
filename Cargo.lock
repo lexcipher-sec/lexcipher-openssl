@@ -153,6 +153,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "lexcipher-guard"
+version = "0.1.0"
+dependencies = [
+ "lexcipher-format",
+ "libc",
+]
+
+[[package]]
 name = "lexcipher-ossl-sys"
 version = "0.1.0"
 

@@ -3,13 +3,16 @@
 #   docker run --rm -v "$PWD:/w" -w /w ghcr.io/lexcipher-sec/lexcipher-openssl validate policy.yaml
 # To add the provider to another EL10 image:
 #   COPY --from=ghcr.io/lexcipher-sec/lexcipher-openssl:<version> /usr/lib64/ossl-modules/lexcipher.so /usr/lib64/ossl-modules/
+#   COPY --from=ghcr.io/lexcipher-sec/lexcipher-openssl:<version> /usr/lib/lexcipher/ /usr/lib/lexcipher/
+# then install a signed policy and run `lexcipherctl guard enable` in that image.
 FROM docker.io/library/almalinux:10-minimal
 ARG TARGETARCH
 COPY dist/ /tmp/pkgs/
 RUN case "$TARGETARCH" in amd64) a=x86_64 ;; arm64) a=aarch64 ;; *) exit 1 ;; esac \
  && rpm -q openssl-libs \
  && rpm -ivh /tmp/pkgs/lexcipher-*."$a".rpm && rm -rf /tmp/pkgs \
- && lexcipherctl validate /usr/share/doc/lexcipher/examples/strict.yaml
+ && lexcipherctl validate /usr/share/doc/lexcipher/examples/strict.yaml \
+ && test -f /usr/lib/lexcipher/liblexcipher_guard.so
 LABEL org.opencontainers.image.title="lexcipher-openssl" \
       org.opencontainers.image.description="OpenSSL 3 provider that enforces one signed crypto policy" \
       org.opencontainers.image.source="https://github.com/lexcipher-sec/lexcipher-openssl" \

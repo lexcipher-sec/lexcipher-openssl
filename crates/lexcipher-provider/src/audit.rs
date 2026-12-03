@@ -187,7 +187,9 @@ pub(crate) fn init_failed(msg: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "test-policy-path")]
     use lexcipher_format::builder::PolicyBuilder;
+    #[cfg(feature = "test-policy-path")]
     use lexcipher_format::{AlgMode, Backend, ViolationKind};
 
     #[test]

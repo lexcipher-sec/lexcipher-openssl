@@ -1,4 +1,5 @@
-# Dependency policy: RustSec advisories, licenses, banned crates, allowed sources.
+# Dependency policy: RustSec advisories, licenses, banned crates, allowed sources, and
+# GitHub dependency review of what a PR adds.
 name: supply-chain
 on:
   push:
@@ -18,3 +19,17 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check advisories licenses bans sources
+  dependency-review:
+    name: dependency review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: low
+          deny-licenses: GPL-2.0-only, GPL-3.0-only, AGPL-3.0-only, AGPL-3.0-or-later, SSPL-1.0
+          comment-summary-in-pr: on-failure

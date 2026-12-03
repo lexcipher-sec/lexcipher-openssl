@@ -1,0 +1,17 @@
+# Auto-generated release notes, grouped by label.
+changelog:
+  exclude:
+    labels: [duplicate, wontfix]
+  categories:
+    - title: Breaking changes
+      labels: [breaking]
+    - title: Security
+      labels: ["type: security"]
+    - title: Features
+      labels: ["type: feature"]
+    - title: Fixes
+      labels: ["type: bug"]
+    - title: Dependencies
+      labels: ["type: dependencies"]
+    - title: Other changes
+      labels: ["*"]

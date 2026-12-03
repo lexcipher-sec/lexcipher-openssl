@@ -1,6 +1,6 @@
 name: Feature request
 description: Propose a new rule, check or integration.
-labels: [enhancement]
+labels: ["type: feature", "status: needs-triage"]
 body:
   - type: textarea
     id: problem

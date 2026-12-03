@@ -1,0 +1,21 @@
+# Test image: Chainguard Wolfi + one OpenSSL line + Rust toolchain.
+# Build:  podman build --build-arg OPENSSL=openssl-3.6 -t lexcipher-test:wolfi-openssl-3.6 tests/containers/wolfi
+# The source tree is bind-mounted at /src at run time; nothing is copied into the image.
+FROM cgr.dev/chainguard/wolfi-base:latest
+
+# openssl-3.6 | openssl-4.0
+ARG OPENSSL=openssl-3.6
+
+RUN apk add --no-cache \
+      bash coreutils grep sed findutils procps \
+      build-base pkgconf \
+      rust \
+      ${OPENSSL} ${OPENSSL}-dev \
+ && openssl version
+
+ENV CARGO_TARGET_DIR=/build/target \
+    CARGO_HOME=/build/cargo \
+    CARGO_TERM_COLOR=never
+WORKDIR /src
+ENTRYPOINT ["/src/tests/all.sh"]
+CMD ["default"]

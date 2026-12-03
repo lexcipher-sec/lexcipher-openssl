@@ -1,4 +1,5 @@
-# fmt, clippy, unit tests, integration suites and the release-artifact check.
+# fmt, clippy, unit tests, integration suites, the release-artifact check and the
+# container matrix (EL10 + Wolfi with OpenSSL 3.6 and 4.0).
 name: ci
 on:
   push:
@@ -56,11 +57,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       # Core suite + every example policy through real `openssl` commands and a TLS handshake.
       - run: tests/all.sh
+  containers:
+    name: containers (${{ matrix.line }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: { line: ["3.6", "4.0", "el10"] }
+    steps:
+      - uses: actions/checkout@v4
+      # el10: default + fips backends, pkcs11 coexistence, valgrind, `apply` on a real EL system.
+      # 3.6 / 4.0: Wolfi with that OpenSSL line.
+      - run: CONTAINER_RT=docker tests/containers/run.sh ${{ matrix.line }}
   # Single required check for branch protection.
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [lint-unit, release-artifact, integration]
+    needs: [lint-unit, release-artifact, integration, containers]
     runs-on: ubuntu-24.04
     steps:
       - run: '[ "${{ contains(needs.*.result, ''failure'') || contains(needs.*.result, ''cancelled'') }}" = false ]'

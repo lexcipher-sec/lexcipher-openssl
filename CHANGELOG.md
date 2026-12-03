@@ -7,6 +7,14 @@ schema and the CLI may change in minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- Guard: a program that loads an OpenSSL configuration file no longer aborts on a host
+  where OpenSSL's configuration doesn't load lexcipher. The check now only runs where
+  lexcipher governs the library context.
+- Provider: `version` / `buildinfo` provider parameters reported `0.1.0`; they now come
+  from the crate version.
+
 ## [0.2.0] - 2026-12-04
 
 ### Added

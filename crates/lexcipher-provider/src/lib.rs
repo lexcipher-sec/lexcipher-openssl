@@ -11,6 +11,22 @@
 #![allow(unsafe_code)] // FFI crate; every block carries a SAFETY comment.
 #![allow(clippy::missing_transmute_annotations)] // dispatch tables: fn ptr ↔ `void (*)(void)` by design
 
+/// `OSSL_PROV_PARAM_VERSION`: the crate version.
+const VERSION: &core::ffi::CStr =
+    match core::ffi::CStr::from_bytes_with_nul(concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes())
+    {
+        Ok(c) => c,
+        Err(_) => panic!("version contains NUL"),
+    };
+
+/// `OSSL_PROV_PARAM_BUILDINFO`: "lexcipher <crate version>".
+const BUILDINFO: &core::ffi::CStr = match core::ffi::CStr::from_bytes_with_nul(
+    concat!("lexcipher ", env!("CARGO_PKG_VERSION"), "\0").as_bytes(),
+) {
+    Ok(c) => c,
+    Err(_) => panic!("version contains NUL"),
+};
+
 mod audit;
 mod errors;
 mod inner;
@@ -172,8 +188,8 @@ unsafe extern "C" fn lexcipher_get_params(_provctx: *mut c_void, params: *mut OS
             }
         };
         if set(OSSL_PROV_PARAM_NAME, c"lexcipher crypto policy provider")
-            || set(OSSL_PROV_PARAM_VERSION, c"0.1.0")
-            || set(OSSL_PROV_PARAM_BUILDINFO, c"lexcipher 0.1.0")
+            || set(OSSL_PROV_PARAM_VERSION, VERSION)
+            || set(OSSL_PROV_PARAM_BUILDINFO, BUILDINFO)
         {
             return 0;
         }

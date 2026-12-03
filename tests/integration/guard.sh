@@ -16,6 +16,9 @@ cc -O1 -Wall -Werror -o "$WORK/guard" "$ROOT/tests/integration/guard.c" -lcrypto
 export LEXCIPHER_MODULE="$TARGET/debug/liblexcipher_provider.so" LEXCIPHER_BACKEND=default \
   LEXCIPHER_GUARD=null LEXCIPHER_PROPS="?provider=lexcipher" LEXCIPHER_TEST_POLICY_PATH="$WORK/policy.bin" \
   LEXCIPHER_TEST_GUARD_CONF="$ROOT/tests/integration/openssl.cnf"
+printf 'openssl_conf = init\n[init]\nproviders = p\n[p]\nmine = d\n[d]\nidentity = default\nactivate = 1\n' > "$WORK/evil.cnf"
+printf 'openssl_conf = init\n[init]\n' > "$WORK/benign.cnf"
+export GUARD_TEST_EVIL_CONF="$WORK/evil.cnf"
 export GUARD_TEST_LIBCRYPTO=$(ldd "$WORK/guard" | awk '/libcrypto/ {print $3}')
 
 pass=0; fail=0
@@ -40,6 +43,12 @@ expect ok   "OPENSSL_CONF=/dev/null: lexcipher still active"         G sh -c 'op
 expect ok   "SHA-256 through the provider unaffected"                G sh -c 'echo hi | openssl dgst -sha256'
 expect fail "no valid policy: legacy SHA256_Init fails closed"       G env LEXCIPHER_TEST_POLICY_PATH=/nonexistent "$WORK/guard"
 expect ok   "non-OpenSSL program unaffected"                         G sh -c 'true'
+# A host whose OpenSSL configuration does not load lexcipher: the guard must not
+# break programs that read a configuration file.
+expect ok   "lexcipher not configured: reading a config does not abort" \
+  env -u LEXCIPHER_TEST_GUARD_CONF LD_PRELOAD="$GUARD" sh -c '"$1" conf "$2"; [ $? -ne 134 ]' _ "$WORK/guard" "$WORK/benign.cnf"
+expect ok   "lexcipher not configured: openssl still works" \
+  env -u LEXCIPHER_TEST_GUARD_CONF LD_PRELOAD="$GUARD" sh -c 'echo hi | openssl dgst -sha256'
 # A Python whose _hashlib links the shared libcrypto (python-build-standalone and other
 # builds with a static OpenSSL are out of the guard's reach — see docs).
 PY=

@@ -173,6 +173,11 @@ pub(crate) fn is_forbidden_builtin(reported: &str) -> bool {
         .any(|s| reported.contains(s))
 }
 
+/// The lexcipher provider's reported name (`OSSL_PROV_PARAM_NAME`).
+pub(crate) fn is_lexcipher(reported: &str) -> bool {
+    reported == "lexcipher crypto policy provider"
+}
+
 /// Reported names of every provider activated in `ctx`.
 pub(crate) fn activated(ctx: P) -> Vec<String> {
     unsafe extern "C" fn cb(prov: P, data: *mut c_void) -> c_int {

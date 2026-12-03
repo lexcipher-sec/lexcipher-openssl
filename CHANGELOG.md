@@ -7,6 +7,14 @@ schema and the CLI may change in minor releases.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-04
+
+### Added
+
+- Fuzzing: a libFuzzer target (`fuzz/policy_bin`) for the `policy.bin` parser, the
+  semantic checks and every rule evaluator. It runs on pull requests that touch the
+  format crate, and longer every week.
+
 ### Fixed
 
 - Guard: a program that loads an OpenSSL configuration file no longer aborts on a host
@@ -109,6 +117,7 @@ First public pre-release.
   so not every operation-level rule applies to them. `tests/integration/pkcs11.sh`
   reports these as known gaps.
 
-[Unreleased]: https://github.com/lexcipher-sec/lexcipher-openssl/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/lexcipher-sec/lexcipher-openssl/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/lexcipher-sec/lexcipher-openssl/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/lexcipher-sec/lexcipher-openssl/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/lexcipher-sec/lexcipher-openssl/releases/tag/v0.1.0

@@ -44,6 +44,28 @@ be sent to `lexcipher-auditd`.
 installed one, the provider refuses to load, and a guard provider stops OpenSSL from
 quietly falling back to `default`.
 
+**Legacy APIs and bypasses.** A provider only sees what goes through providers. OpenSSL 3
+still implements the deprecated low-level APIs (`MD5_Init`, `HMAC_Init_ex`,
+`AES_set_encrypt_key`, `RSA_sign`, `ECDSA_do_sign`…) inside libcrypto, and any program can
+load the `default` provider itself or point `OPENSSL_CONF` somewhere else. This is true
+of the stock FIPS provider too. The optional guard (`liblexcipher_guard.so`, enabled with
+`lexcipherctl guard enable`) closes those paths:
+
+| Path | With the guard |
+|---|---|
+| Legacy digest, HMAC, cipher key setup, RSA, EC, DSA, DH calls | Checked against the same policy and rules; denied calls fail like the API reports failure (the few `void` key-setup functions, e.g. `RC4_set_key`, abort the process) |
+| `OSSL_PROVIDER_load(…, "default" / "legacy" / "fips")`, module paths, `add_builtin`, search path | Refused; only `lexcipher`, `base`, `null`, `pkcs11` and names in `/etc/lexcipher/providers.allow` load |
+| `OPENSSL_CONF`, `OPENSSL_MODULES`, `OPENSSL_INIT_NO_LOAD_CONFIG`, a new `OSSL_LIB_CTX` | Configuration is pinned to the lexcipher one; new contexts load it; a config that activates `default` stops the process |
+| `dlopen` + `dlsym` (Python `ctypes`, JNI, plugins) | `dlsym` returns the guarded function |
+| Engines | `ENGINE_by_id` is refused |
+
+The guard is preloaded into every process through `/etc/ld.so.preload`, does not link
+libcrypto, and does nothing in programs that never load OpenSSL. It cannot reach a
+program with its own statically linked OpenSSL (for example some Python builds and
+wheels that bundle OpenSSL), a program that issues raw system calls or carries its own
+crypto code, or code that deliberately unhooks it from inside the process. Treat it as a
+guard against accidental and casual use of weak crypto, not as a sandbox.
+
 **No crypto of its own.** Every algorithm is still implemented by OpenSSL. lexcipher only
 decides what may run.
 
@@ -52,6 +74,7 @@ decides what may run.
 | Crate | Role |
 |---|---|
 | `lexcipher-provider` | The OpenSSL 3 provider (`liblexcipher_provider.so`) |
+| `lexcipher-guard` | Preload library (`liblexcipher_guard.so`) that applies the policy to OpenSSL's legacy APIs and blocks provider / configuration bypasses |
 | `lexcipherctl` | Compiles YAML policies into signed `policy.bin`, generates OpenSSL configuration, installs and rolls back policies |
 | `lexcipher-auditd` | Collects audit events: JSON lines, a hash-chained log, Prometheus metrics |
 | `lexcipher-format` | The `policy.bin` format, shared by the compiler and the provider (`no_std`) |
@@ -101,7 +124,9 @@ openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048  # denied: strict r
 Release builds have no test hooks: they read the policy only from `/etc/lexcipher/`, and
 accept only policies signed by the keys compiled in at build time
 (`LEXCIPHER_TRUST_ANCHORS`). On a host, `lexcipherctl apply` installs a policy, checks it
-with a smoke test, and keeps the previous one for `lexcipherctl rollback`.
+with a smoke test, and keeps the previous one for `lexcipherctl rollback`. After that,
+`sudo lexcipherctl guard enable` turns on the legacy-API guard for new processes
+(`lexcipherctl guard disable` turns it off).
 
 ## Policies
 
@@ -118,6 +143,7 @@ They are examples, not compliance claims: map each rule to the standard you foll
 ```sh
 cargo test --workspace --features lexcipher-provider/dev
 tests/all.sh                        # integration suites against the local OpenSSL
+tests/integration/guard.sh          # legacy APIs and bypasses, with and without the guard
 tests/containers/run.sh el10        # EL10: default + FIPS backends, pkcs11, valgrind, apply
 tests/containers/run.sh 3.6         # Wolfi with OpenSSL 3.6 (also: 4.0)
 ```

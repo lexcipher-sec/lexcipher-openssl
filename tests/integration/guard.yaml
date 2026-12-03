@@ -1,0 +1,37 @@
+# Policy for tests/integration/guard.sh: deny-by-default, strict enough that every
+# legacy-API check has an allowed and a denied case. Not a compliance policy.
+schema_version: 1
+profile_id: guard-test
+epoch: 1
+validity: { days: 30 }
+backend: default
+min_openssl: "3.0"
+default_action: deny
+standard_ref: "lexcipher test: legacy API guard"
+
+crypto:
+  algorithms:
+    digests:   { allow: [SHA2-256, SHA2-384, SHA2-512, 'SHA3-*', 'SHAKE-*'] }
+    ciphers:   { allow: ['AES-256-*', ChaCha20-Poly1305] }
+    macs:      { allow: [HMAC, CMAC, GMAC] }
+    kdfs:      { allow: [HKDF, TLS13-KDF, TLS1-PRF, PBKDF2] }
+    rand:      { allow: [CTR-DRBG, HASH-DRBG, HMAC-DRBG, SEED-SRC, JITTER] }
+    keymgmt:   { allow: [RSA, RSA-PSS, EC, X25519, ED25519, HKDF, TLS1-PRF, HMAC] }
+    key_exchange: { allow: [ECDH, X25519, HKDF, TLS1-PRF] }
+    signatures: { allow: [RSA, 'RSA-SHA2-*', ECDSA, 'ECDSA-SHA2-*', ED25519, HMAC] }
+    asym_ciphers: { allow: [RSA] }
+    skeymgmt:  { allow: [AES, GENERIC-SECRET] }
+  rsa:
+    keygen: { min_bits: 3072, max_bits: 16384, min_e: 65537, mode: enforce }
+    sign:   { min_bits: 3072, paddings: [pss, pkcs1], digests: [SHA2-256, SHA2-384, SHA2-512], mode: enforce }
+    verify: { min_bits: 2048, paddings: [pss, pkcs1], mode: enforce }
+    asym_cipher: { min_bits: 3072, paddings: [oaep], mode: enforce }
+  ec:
+    keygen:  { curves: [P-384, P-521], mode: enforce }
+    sign:    { curves: [P-384, P-521], mode: enforce }
+    verify:  { curves: [P-256, P-384, P-521], mode: enforce }
+    keyexch: { curves: [P-384, P-521], mode: enforce }
+  hmac: { min_digest_bits: 256, min_key_len: 32, mode: enforce }
+
+audit:
+  enabled: true

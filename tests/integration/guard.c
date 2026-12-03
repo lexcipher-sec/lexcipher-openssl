@@ -1,0 +1,158 @@
+/* Legacy-API and bypass checks for liblexcipher_guard.so (tests/integration/guard.sh).
+ * Every check is written as "what an application would do"; under the guard each
+ * denied case must fail and each allowed case must work. Prints PASS/FAIL lines and
+ * exits non-zero on any FAIL.
+ *   guard            run all checks
+ *   guard abort-rc4  call RC4_set_key (must abort under the guard)
+ *   guard noconfig   OPENSSL_INIT_NO_LOAD_CONFIG, then fetch MD5 (exit 0 = not served) */
+#define OPENSSL_SUPPRESS_DEPRECATED
+#include <dlfcn.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <openssl/aes.h>
+#include <openssl/bn.h>
+#include <openssl/crypto.h>
+#include <openssl/ec.h>
+#include <openssl/ecdsa.h>
+#include <openssl/err.h>
+#include <openssl/evp.h>
+#include <openssl/hmac.h>
+#include <openssl/md5.h>
+#include <openssl/obj_mac.h>
+#include <openssl/provider.h>
+#include <openssl/rc4.h>
+#include <openssl/rsa.h>
+#include <openssl/sha.h>
+
+static int fails;
+static void check(int ok, const char *what) {
+    printf("%s  %s\n", ok ? "PASS" : "FAIL", what);
+    if (!ok) fails++;
+    ERR_clear_error();
+}
+
+static int rsa_gen(int bits) {
+    RSA *r = RSA_new();
+    BIGNUM *e = BN_new();
+    BN_set_word(e, RSA_F4);
+    int ok = RSA_generate_key_ex(r, bits, e, NULL);
+    BN_free(e);
+    RSA_free(r);
+    return ok;
+}
+
+static EC_KEY *ec_gen(int nid, int *ok) {
+    EC_KEY *k = EC_KEY_new_by_curve_name(nid);
+    *ok = k && EC_KEY_generate_key(k);
+    return k;
+}
+
+static int child_status(const char *self, const char *mode) {
+    pid_t p = fork();
+    if (p == 0) {
+        execl(self, self, mode, (char *)NULL);
+        _exit(127);
+    }
+    int st = 0;
+    waitpid(p, &st, 0);
+    return st;
+}
+
+static int child_aborts(const char *self, const char *mode) {
+    int st = child_status(self, mode);
+    return WIFSIGNALED(st) && WTERMSIG(st) == SIGABRT;
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "abort-rc4") == 0) {
+        RC4_KEY k;
+        RC4_set_key(&k, 16, (const unsigned char *)"0123456789abcdef");
+        return 0; /* only reached without the guard */
+    }
+    if (argc > 1 && strcmp(argv[1], "noconfig") == 0) {
+        OPENSSL_init_crypto(OPENSSL_INIT_NO_LOAD_CONFIG, NULL);
+        EVP_MD *m = EVP_MD_fetch(NULL, "MD5", NULL);
+        return m != NULL;
+    }
+    unsigned char key32[32] = {1}, key16[16] = {1}, out[64];
+    unsigned int outlen = 0;
+
+    /* digests */
+    MD5_CTX m5; SHA256_CTX s256; SHA_CTX s1;
+    check(MD5_Init(&m5) == 0, "MD5_Init denied");
+    check(SHA1_Init(&s1) == 0, "SHA1_Init denied");
+    check(SHA256_Init(&s256) == 1, "SHA256_Init allowed");
+    check(MD5((const unsigned char *)"x", 1, out) == NULL, "MD5() one-shot denied");
+    check(SHA256((const unsigned char *)"x", 1, out) != NULL, "SHA256() one-shot allowed");
+
+    /* HMAC_CTX: key length and digest */
+    HMAC_CTX *h = HMAC_CTX_new();
+    check(HMAC_Init_ex(h, key16, 16, EVP_sha256(), NULL) == 0, "HMAC_Init_ex 16-byte key denied (hmac.min_key_len 32)");
+    check(HMAC_Init_ex(h, key32, 32, EVP_sha256(), NULL) == 1, "HMAC_Init_ex 32-byte key allowed");
+    check(HMAC_Init_ex(h, key32, 32, EVP_sha1(), NULL) == 0, "HMAC_Init_ex with SHA-1 denied");
+    HMAC_CTX_free(h);
+    check(HMAC(EVP_sha256(), key16, 16, (const unsigned char *)"x", 1, out, &outlen) == NULL, "HMAC() one-shot 16-byte key denied");
+
+    /* symmetric key setup */
+    AES_KEY ak;
+    check(AES_set_encrypt_key(key16, 128, &ak) < 0, "AES_set_encrypt_key 128 denied");
+    check(AES_set_encrypt_key(key32, 256, &ak) == 0, "AES_set_encrypt_key 256 allowed");
+    check(child_aborts(argv[0], "abort-rc4"), "RC4_set_key aborts the process");
+
+    /* RSA */
+    check(rsa_gen(2048) == 0, "RSA_generate_key_ex 2048 denied");
+    check(rsa_gen(3072) == 1, "RSA_generate_key_ex 3072 allowed");
+
+    /* EC */
+    int ok;
+    EC_KEY *p256 = ec_gen(NID_X9_62_prime256v1, &ok);
+    check(!ok, "EC_KEY_generate_key P-256 denied");
+    EC_KEY *p384 = ec_gen(NID_secp384r1, &ok);
+    check(ok, "EC_KEY_generate_key P-384 allowed");
+    unsigned char dg[32] = {0};
+    ECDSA_SIG *sig = ECDSA_do_sign(dg, 32, p384);
+    check(sig != NULL, "ECDSA_do_sign P-384 allowed");
+    ECDSA_SIG_free(sig);
+    EC_KEY_free(p256);
+    EC_KEY_free(p384);
+
+    /* stepping around the provider */
+    check(OSSL_PROVIDER_load(NULL, "default") == NULL, "OSSL_PROVIDER_load(default) refused");
+    check(OSSL_PROVIDER_load(NULL, "legacy") == NULL, "OSSL_PROVIDER_load(legacy) refused");
+    check(OSSL_PROVIDER_try_load(NULL, "default", 1) == NULL, "OSSL_PROVIDER_try_load(default) refused");
+    check(OSSL_PROVIDER_set_default_search_path(NULL, "/tmp") == 0, "OSSL_PROVIDER_set_default_search_path refused");
+    EVP_MD *md5 = EVP_MD_fetch(NULL, "MD5", NULL);
+    check(md5 == NULL, "EVP MD5 still unavailable in the default context");
+    EVP_MD_free(md5);
+
+    OSSL_LIB_CTX *lc = OSSL_LIB_CTX_new();
+    md5 = EVP_MD_fetch(lc, "MD5", NULL);
+    check(md5 == NULL, "new OSSL_LIB_CTX does not fall back to default (MD5)");
+    EVP_MD_free(md5);
+    EVP_MD *sha = EVP_MD_fetch(lc, "SHA2-256", NULL);
+    check(sha != NULL, "new OSSL_LIB_CTX gets lexcipher (SHA2-256)");
+    EVP_MD_free(sha);
+    OSSL_LIB_CTX_free(lc);
+
+    /* dlopen + dlsym (Python ctypes, JNI, plugins) */
+    void *lib = dlopen(getenv("GUARD_TEST_LIBCRYPTO"), RTLD_NOW);
+    OSSL_PROVIDER *(*load)(OSSL_LIB_CTX *, const char *) = lib ? (void *)dlsym(lib, "OSSL_PROVIDER_load") : NULL;
+    check(load && load(NULL, "default") == NULL, "dlsym(handle, OSSL_PROVIDER_load)(default) refused");
+    int (*md5init)(MD5_CTX *) = lib ? (void *)dlsym(lib, "MD5_Init") : NULL;
+    check(md5init && md5init(&m5) == 0, "dlsym(handle, MD5_Init) denied");
+
+    int st = child_status(argv[0], "noconfig");
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 0, "OPENSSL_INIT_NO_LOAD_CONFIG ignored (MD5 still not served)");
+
+    /* environment */
+    const char *conf = getenv("OPENSSL_CONF");
+    const char *want = getenv("LEXCIPHER_TEST_GUARD_CONF");
+    check(conf && want && strcmp(conf, want) == 0, "OPENSSL_CONF pinned to the lexcipher config");
+
+    printf("%d failure(s)\n", fails);
+    return fails != 0;
+}

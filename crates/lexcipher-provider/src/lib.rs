@@ -1,14 +1,13 @@
 //! `lexcipher` — OpenSSL 3 policy provider.
 //!
-//! Scope:
-//! * inner library context with the real backend
+//! * inner library context with the real backend (`default` or `fips`)
 //! * provctx aliasing: our provctx *is* the inner provider's provctx, so
 //!   every algorithm we don't inspect is exported with the backend's own dispatch table
-//! * table-level DENY filtering for every operation
-//! * RSA / RSA-PSS key-generation gate (T2, gen-context wrapper)
+//! * table-level allow / deny / audit for every operation
+//! * operation-level RSA, EC, PBKDF2 and HMAC rules, TLS group / sigalg filtering
+//! * signed policy (ECDSA P-384, compiled-in anchors), audit events
 //!
-//! Not yet: signature-time checks (T1), TLS capability filtering, audit socket,
-//! ECDSA policy-signature verification.
+//! Legacy low-level APIs never reach a provider; `lexcipher-guard` covers those.
 #![allow(unsafe_code)] // FFI crate; every block carries a SAFETY comment.
 #![allow(clippy::missing_transmute_annotations)] // dispatch tables: fn ptr ↔ `void (*)(void)` by design
 

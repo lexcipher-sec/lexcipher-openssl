@@ -43,16 +43,16 @@ jobs:
       # dev features and without the TEST anchor passes the check (and that the check
       # catches the TEST anchor).
       - run: |
-          LEXCIPHER_TRUST_ANCHORS= cargo build --release -p lexcipher-provider
-          tools/check-release-so.sh target/release/liblexcipher_provider.so
-          cargo build --release -p lexcipher-provider --target-dir target/withtest
-          ! tools/check-release-so.sh target/withtest/release/liblexcipher_provider.so
+          LEXCIPHER_TRUST_ANCHORS= cargo build --release -p lexcipher-provider -p lexcipher-guard
+          for so in provider guard; do tools/check-release-so.sh target/release/liblexcipher_$so.so; done
+          cargo build --release -p lexcipher-provider -p lexcipher-guard --target-dir target/withtest
+          for so in provider guard; do ! tools/check-release-so.sh target/withtest/release/liblexcipher_$so.so; done
   integration:
     name: integration (EL10, OpenSSL 3.5)
     runs-on: ubuntu-24.04
     container: almalinux:10
     steps:
-      - run: dnf -y -q install gcc openssl openssl-devel pkgconf-pkg-config git binutils procps-ng diffutils findutils
+      - run: dnf -y -q install gcc openssl openssl-devel pkgconf-pkg-config git binutils procps-ng diffutils findutils python3
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       # Core suite + every example policy through real `openssl` commands and a TLS handshake.

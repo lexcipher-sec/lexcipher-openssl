@@ -67,10 +67,10 @@ jobs:
           echo "LEXCIPHER_TRUST_ANCHORS=$RUNNER_TEMP/anchors.hex" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Build
-        run: cargo build --release --locked -p lexcipher-provider -p lexcipherctl -p lexcipher-auditd
+        run: cargo build --release --locked -p lexcipher-provider -p lexcipher-guard -p lexcipherctl -p lexcipher-auditd
       - name: Release artifact check (no test hooks, no TEST-ONLY anchor)
         if: github.event_name != 'pull_request'
-        run: tools/check-release-so.sh target/release/liblexcipher_provider.so
+        run: for so in provider guard; do tools/check-release-so.sh target/release/liblexcipher_$so.so; done
       - name: Package
         env:
           ARCH: ${{ matrix.arch }}
@@ -89,6 +89,7 @@ jobs:
           t="lexcipher-${VERSION}-linux-${ARCH}-${{ matrix.distro }}"
           mkdir -p "$RUNNER_TEMP/$t"
           cp target/release/liblexcipher_provider.so "$RUNNER_TEMP/$t/lexcipher.so"
+          cp target/release/liblexcipher_guard.so "$RUNNER_TEMP/$t/"
           cp target/release/lexcipherctl target/release/lexcipher-auditd packaging/lexcipher-auditd.service README.md LICENSE "$RUNNER_TEMP/$t/"
           cp -r examples "$RUNNER_TEMP/$t/"
           tar -czf "dist/$t.tar.gz" -C "$RUNNER_TEMP" "$t"
@@ -99,6 +100,9 @@ jobs:
           lexcipherctl validate /usr/share/doc/lexcipher/examples/strict.yaml
           test -f "${{ matrix.modules }}/lexcipher.so"
           lexcipher-auditd 2>&1 | grep -q usage
+          # The guard must be harmless to programs that never touch OpenSSL.
+          LD_PRELOAD=/usr/lib/lexcipher/liblexcipher_guard.so sh -c true
+          LD_PRELOAD=/usr/lib/lexcipher/liblexcipher_guard.so lexcipherctl guard status
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: dist-${{ matrix.distro }}-${{ matrix.arch }}

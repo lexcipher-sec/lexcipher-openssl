@@ -22,10 +22,10 @@ jobs:
     container: almalinux:10
     steps:
       - run: dnf -y -q install gcc openssl-devel pkgconf-pkg-config git binutils
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # TEST anchor for dev builds; $GITHUB_WORKSPACE is the path inside the container.
       - run: echo "LEXCIPHER_TRUST_ANCHORS=$GITHUB_WORKSPACE/tests/keys/TEST-ONLY-anchors.hex" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with: { components: "rustfmt, clippy" }
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --features lexcipher-provider/dev -- -D warnings
@@ -36,9 +36,9 @@ jobs:
     container: almalinux:10
     steps:
       - run: dnf -y -q install gcc openssl-devel pkgconf-pkg-config git binutils
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: echo "LEXCIPHER_TRUST_ANCHORS=$GITHUB_WORKSPACE/tests/keys/TEST-ONLY-anchors.hex" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       # A real release embeds the production anchor; the job proves that a build without
       # dev features and without the TEST anchor passes the check (and that the check
       # catches the TEST anchor).
@@ -53,8 +53,8 @@ jobs:
     container: almalinux:10
     steps:
       - run: dnf -y -q install gcc openssl openssl-devel pkgconf-pkg-config git binutils procps-ng diffutils findutils
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       # Core suite + every example policy through real `openssl` commands and a TLS handshake.
       - run: tests/all.sh
   containers:
@@ -64,7 +64,7 @@ jobs:
       fail-fast: false
       matrix: { line: ["3.6", "4.0", "el10"] }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # el10: default + fips backends, pkcs11 coexistence, valgrind, `apply` on a real EL system.
       # 3.6 / 4.0: Wolfi with that OpenSSL line.
       - run: CONTAINER_RT=docker tests/containers/run.sh ${{ matrix.line }}

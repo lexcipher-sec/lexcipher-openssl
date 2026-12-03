@@ -7,8 +7,8 @@ FROM docker.io/library/almalinux:10-minimal
 ARG TARGETARCH
 COPY dist/ /tmp/pkgs/
 RUN case "$TARGETARCH" in amd64) a=x86_64 ;; arm64) a=aarch64 ;; *) exit 1 ;; esac \
- && microdnf -y install /tmp/pkgs/lexcipher-*."$a".rpm \
- && microdnf clean all && rm -rf /tmp/pkgs \
+ && rpm -q openssl-libs \
+ && rpm -ivh /tmp/pkgs/lexcipher-*."$a".rpm && rm -rf /tmp/pkgs \
  && lexcipherctl validate /usr/share/doc/lexcipher/examples/strict.yaml
 LABEL org.opencontainers.image.title="lexcipher-openssl" \
       org.opencontainers.image.description="OpenSSL 3 provider that enforces one signed crypto policy" \

@@ -1,0 +1,20 @@
+# Dependency policy: RustSec advisories, licenses, banned crates, allowed sources.
+name: supply-chain
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+  schedule:
+    - cron: "17 6 * * *"   # new advisories appear without any change on our side
+permissions:
+  contents: read
+jobs:
+  cargo-deny:
+    name: cargo-deny
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories licenses bans sources

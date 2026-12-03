@@ -1,0 +1,20 @@
+"area: provider":
+  - changed-files: [{ any-glob-to-any-file: "crates/lexcipher-provider/**" }]
+"area: ctl":
+  - changed-files: [{ any-glob-to-any-file: "crates/lexcipherctl/**" }]
+"area: format":
+  - changed-files: [{ any-glob-to-any-file: ["crates/lexcipher-format/**", "tools/registry-sync.py", "tools/openssl-inventory.sh"] }]
+"area: ossl-sys":
+  - changed-files: [{ any-glob-to-any-file: "crates/lexcipher-ossl-sys/**" }]
+"area: auditd":
+  - changed-files: [{ any-glob-to-any-file: "crates/lexcipher-auditd/**" }]
+"area: tests":
+  - changed-files: [{ any-glob-to-any-file: ["tests/**", "examples/**"] }]
+"area: packaging":
+  - changed-files: [{ any-glob-to-any-file: ["packaging/**", "Containerfile", ".github/workflows/release.yml"] }]
+"type: ci":
+  - changed-files: [{ any-glob-to-any-file: [".github/**", "renovate.json", "deny.toml"] }]
+"type: docs":
+  - changed-files: [{ any-glob-to-any-file: ["**/*.md", ".github/assets/**"] }]
+"type: dependencies":
+  - changed-files: [{ any-glob-to-any-file: ["Cargo.lock"] }]

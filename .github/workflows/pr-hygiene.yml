@@ -1,0 +1,42 @@
+# PR title must follow Conventional Commits (it becomes the squash commit), and PRs are
+# labelled by the paths they touch.
+name: pr-hygiene
+on:
+  pull_request_target:
+    types: [opened, edited, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  title:
+    name: conventional title
+    runs-on: ubuntu-24.04
+    permissions:
+      pull-requests: read
+    steps:
+      - uses: amannn/action-semantic-pull-request@v5
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          types: |
+            feat
+            fix
+            perf
+            refactor
+            test
+            docs
+            ci
+            build
+            chore
+            revert
+          requireScope: false
+  labels:
+    name: path labels
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      # pull_request_target: only the base branch's labeler config is read; PR code is never checked out.
+      - uses: actions/labeler@v5
+        with:
+          sync-labels: false

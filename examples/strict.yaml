@@ -1,0 +1,69 @@
+# Example policy: "strict". Deny by default, TLS 1.2+, PQC-ready groups, RSA keys >= 3072,
+# SHA-1 kept for verification only (audited). A starting point, not a compliance claim:
+# map each rule to the standard you follow and adjust.
+schema_version: 1
+profile_id: example-strict
+epoch: 1
+validity: { days: 90 }
+backend: default            # use `fips` where a FIPS 140-3 module is required
+min_openssl: "3.5"          # ML-KEM / ML-DSA / hybrid TLS groups
+default_action: deny        # anything not listed below — including algorithms a future
+                            # OpenSSL adds — is refused
+standard_ref: "lexcipher example: strict"
+tls:
+  mode: enforce             # provider drops TLS groups / provider sigalgs not listed below
+  min_protocol: TLSv1.2
+  tls13_ciphersuites: [TLS_AES_256_GCM_SHA384, TLS_AES_128_GCM_SHA256]
+  tls12_ciphers:
+    [ECDHE-ECDSA-AES256-GCM-SHA384, ECDHE-RSA-AES256-GCM-SHA384,
+     ECDHE-ECDSA-AES128-GCM-SHA256, ECDHE-RSA-AES128-GCM-SHA256]
+  groups: [X25519MLKEM768, SecP384r1MLKEM1024, x25519, secp384r1, secp256r1,
+           brainpoolP384r1tls13, brainpoolP256r1tls13]
+  signature_algorithms:
+    [ecdsa_secp384r1_sha384, ecdsa_secp256r1_sha256, ed25519,
+     rsa_pss_rsae_sha384, rsa_pss_rsae_sha256, rsa_pss_rsae_sha512,
+     rsa_pkcs1_sha256, rsa_pkcs1_sha384, mldsa65, mldsa87]
+
+crypto:
+  algorithms:
+    digests:
+      allow: [SHA2-256, SHA2-384, SHA2-512, SHA2-512/256, 'SHA3-*', 'SHAKE-*', 'KECCAK-KMAC-*']
+      audit: [SHA1, SHA2-224]          # legacy verification (certificates, peers): logged
+    ciphers:
+      allow: ['AES-*-GCM', 'AES-*-CCM', 'AES-*-CTR', 'AES-*-CBC', 'AES-*-WRAP*', 'AES-*-XTS',
+              'AES-*-GCM-SIV', 'AES-*-SIV', ChaCha20-Poly1305]
+    macs:      { allow: [HMAC, CMAC, GMAC, 'KMAC-*'] }
+    kdfs:      { allow: [HKDF, 'HKDF-SHA*', TLS13-KDF, TLS1-PRF, PBKDF2, SSKDF, X963KDF,
+                         KBKDF, SSHKDF, X942KDF-ASN1, HMAC-DRBG-KDF] }
+    rand:      { allow: [CTR-DRBG, HASH-DRBG, HMAC-DRBG, SEED-SRC, JITTER] }
+    keymgmt:   { allow: [RSA, RSA-PSS, EC, X25519, ED25519, 'ML-KEM-*', 'ML-DSA-*',
+                         X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024,
+                         HKDF, TLS1-PRF, HMAC, CMAC] }
+    key_exchange: { allow: [ECDH, X25519, HKDF, TLS1-PRF] }
+    signatures:
+      allow: [RSA, 'RSA-SHA2-*', 'RSA-SHA3-*', ECDSA, 'ECDSA-SHA2-*', 'ECDSA-SHA3-*',
+              ED25519, 'ML-DSA-*', HMAC, CMAC]
+      deny:  [RSA-SHA2-224, ECDSA-SHA2-224]
+      audit: [RSA-SHA1, ECDSA-SHA1]
+    asym_ciphers: { allow: [RSA] }
+    kem:       { allow: ['ML-KEM-*', X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024] }
+    skeymgmt:  { allow: [AES, GENERIC-SECRET] }
+
+  rsa:
+    keygen: { min_bits: 3072, max_bits: 16384, min_e: 65537, mode: enforce,
+              control: "KM-1" }   # optional: ID of the control this rule implements
+    sign:   { min_bits: 3072, paddings: [pss, pkcs1], digests: [SHA2-256, SHA2-384, SHA2-512, 'SHA3-*'],
+              mode: enforce }
+    verify: { min_bits: 2048, paddings: [pss, pkcs1], mode: audit }
+    asym_cipher: { min_bits: 3072, paddings: [oaep], mode: enforce }
+  ec:
+    keygen:  { curves: [P-256, P-384, P-521, brainpoolP256r1, brainpoolP384r1], mode: enforce }
+    sign:    { curves: [P-256, P-384, P-521, brainpoolP256r1, brainpoolP384r1], mode: enforce }
+    verify:  { curves: [P-256, P-384, P-521, brainpoolP256r1, brainpoolP384r1], mode: audit }
+    keyexch: { curves: [P-256, P-384, P-521, brainpoolP256r1, brainpoolP384r1], mode: enforce }
+  pbkdf2: { min_iterations: 10000, min_salt_len: 16, digests: [SHA2-256, SHA2-384, SHA2-512],
+            mode: enforce }
+  hmac:   { min_digest_bits: 256, min_key_len: 16, mode: audit }
+
+audit:
+  enabled: true

@@ -1,0 +1,17 @@
+[package]
+name = "lexcipherctl"
+description = "Crypto policy compiler"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+lexcipher-format.workspace = true
+zerocopy.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde-saphyr = "2"
+
+[lints]
+workspace = true

@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Core integration checks. Usage: tests/integration/core.sh [default|fips]
+set -u
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+BACKEND=${1:-default}
+WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
+
+TARGET=${CARGO_TARGET_DIR:-$ROOT/target}
+# Dev build trusts the TEST-ONLY anchor (tests/keys/README.md) so signed policies can be tested too.
+export LEXCIPHER_TRUST_ANCHORS="$ROOT/tests/keys/TEST-ONLY-anchors.hex"
+cargo build -q --manifest-path "$ROOT/Cargo.toml" -p lexcipher-provider --features dev -p lexcipherctl || exit 1
+# Every rule comes from the YAML profile; only the backend is switched for the FIPS run.
+sed "s/^backend: default /backend: $BACKEND /" "$ROOT/examples/dev.yaml" > "$WORK/profile.yaml"
+"$TARGET/debug/lexcipherctl" build "$WORK/profile.yaml" --out "$WORK/policy.bin" --unsigned 2>/dev/null || exit 1
+
+export OPENSSL_CONF="$ROOT/tests/integration/openssl.cnf"
+export LEXCIPHER_MODULE="$TARGET/debug/liblexcipher_provider.so"
+export LEXCIPHER_BACKEND="$BACKEND"
+export LEXCIPHER_GUARD=$([ "$BACKEND" = fips ] && echo base || echo null)
+export LEXCIPHER_PROPS=$([ "$BACKEND" = fips ] && echo "fips=yes,?provider=lexcipher" || echo "?provider=lexcipher")
+export LEXCIPHER_TEST_POLICY_PATH="$WORK/policy.bin"
+
+# Does the backend itself (without lexcipher) serve this cipher? OpenSSL 4.0 moved e.g.
+# CAMELLIA / 3DES out of `default`; a test for "allowed" is meaningless then → SKIP.
+served() { OPENSSL_CONF=/dev/null openssl list -cipher-algorithms -provider "$BACKEND" 2>/dev/null | grep -i "$1" | grep -q '@'; }
+skip() { echo "SKIP  $1 (not served by this OpenSSL's $BACKEND provider)"; }
+pass=0; fail=0
+expect() { # expect <ok|fail> <description> <command...>
+  local want=$1 desc=$2; shift 2
+  local out; out=$(set -o pipefail; "$@" 2>&1 | tr -d '\0'); local rc=$?
+  if { [ "$want" = ok ] && [ $rc -eq 0 ]; } || { [ "$want" = fail ] && [ $rc -ne 0 ]; }; then
+    echo "PASS  $desc"; pass=$((pass+1))
+  else
+    echo "FAIL  $desc (rc=$rc)"; echo "$out" | sed 's/^/      /' | head -8; fail=$((fail+1))
+  fi
+}
+
+echo "== backend: $BACKEND, $(openssl version) =="
+# The registry must name every algorithm this OpenSSL build serves.
+OPENSSL_CONF=/dev/null "$ROOT/tools/openssl-inventory.sh" > "$WORK/inventory.tsv"
+expect ok   "registry covers every algorithm of this OpenSSL" "$TARGET/debug/lexcipherctl" registry check "$WORK/inventory.tsv"
+expect fail "default provider NOT auto-loaded when lexcipher refuses init" env LEXCIPHER_TEST_POLICY_PATH=/nonexistent sh -c 'openssl list -providers | grep -q "default"'
+expect ok   "provider loads and is the only active one"   sh -c 'openssl list -providers | grep -q lexcipher && ! openssl list -providers | grep -qE "^  (default|fips)$"'
+expect ok   "SHA-256 works"                                sh -c 'echo hi | openssl dgst -sha256'
+expect fail "MD5 denied (absent from tables)"              sh -c 'echo hi | openssl dgst -md5'
+expect fail "DES-EDE3-CBC denied"                          sh -c 'echo hi | openssl enc -des-ede3-cbc -pass pass:x -pbkdf2'
+expect ok   "AES-256-GCM listed"                           sh -c 'openssl list -cipher-algorithms | grep -qi "AES-256-GCM"'
+if [ "$BACKEND" = default ]; then # ARIA/CAMELLIA are not in any FIPS provider
+expect fail "ARIA-256-CBC denied by pattern ARIA-*"        sh -c "echo hi | openssl enc -aria-256-cbc -pass pass:x -pbkdf2"
+expect fail "CAMELLIA-128-CBC denied by pattern CAMELLIA-*" sh -c 'echo hi | openssl enc -camellia-128-cbc -pass pass:x -pbkdf2'
+if served CAMELLIA-256-CBC; then
+expect ok   "CAMELLIA-256-CBC allowed (exact name beats pattern)" sh -c 'echo hi | openssl enc -camellia-256-cbc -pass pass:x -pbkdf2'
+else skip "CAMELLIA-256-CBC allowed (exact name beats pattern)"; fi
+fi
+expect fail "RSA-2048 keygen denied (enforce)"             openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$WORK/k2048.pem"
+expect fail "RSA keygen with no bits (OpenSSL default 2048) denied" openssl genpkey -algorithm RSA -out "$WORK/kdef.pem"
+expect ok   "RSA-3072 keygen allowed"                      openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$WORK/k3072.pem"
+expect fail "RSA-PSS 2048 keygen denied"                   openssl genpkey -algorithm RSA-PSS -pkeyopt rsa_keygen_bits:2048 -out "$WORK/pss.pem"
+expect ok   "EC P-384 keygen allowed"                      openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out "$WORK/ec.pem"
+expect ok   "RSA-3072 self-signed cert (RSA-PSS)"          openssl req -x509 -new -key "$WORK/k3072.pem" -sigopt rsa_padding_mode:pss -subj /CN=lexcipher -days 1 -out "$WORK/c.pem"
+expect fail "RSA PKCS#1 v1.5 cert signature denied (rsa.sign paddings: [pss])" openssl req -x509 -new -key "$WORK/k3072.pem" -subj /CN=lexcipher -days 1 -out "$WORK/c-pkcs1.pem"
+expect ok   "ML-KEM-768 keygen (3.5 PQC)"                  openssl genpkey -algorithm ML-KEM-768 -out "$WORK/mlkem.pem"
+expect ok   "random bytes (RAND pass-through)"             openssl rand -hex 16
+expect ok   "PEM private key re-read + cert/key match (decoders)" openssl x509 -in "$WORK/c.pem" -noout -checkend 0
+expect ok   "PEM key decode + public key export"           openssl pkey -in "$WORK/k3072.pem" -pubout -out "$WORK/pub.pem"
+# Key objects created by the backend must survive every libcrypto key path.
+expect ok   "key self-check (keymgmt validate)"          openssl pkey -in "$WORK/k3072.pem" -check -noout
+expect ok   "cert public key == key public key"          sh -c "openssl x509 -in '$WORK/c.pem' -noout -pubkey | cmp -s - '$WORK/pub.pem'"
+P12OPT=$(openssl pkcs12 -help 2>&1 | grep -q pbmac1_pbkdf2 && echo -pbmac1_pbkdf2)
+expect ok   "PKCS#12 export (X509_check_private_key → EVP_PKEY_eq)" openssl pkcs12 -export -in "$WORK/c.pem" -inkey "$WORK/k3072.pem" -passout pass:x -iter 600000 $P12OPT -out "$WORK/p.p12"
+expect fail "  … refuses a key that doesn't match the cert"  openssl pkcs12 -export -in "$WORK/c.pem" -inkey "$WORK/ec.pem" -passout pass:x -iter 600000 $P12OPT -out "$WORK/bad.p12"
+expect ok   "PKCS#12 read back (MAC + decrypt + key decode)" openssl pkcs12 -in "$WORK/p.p12" -passin pass:x -noenc -out "$WORK/p12.pem"
+expect fail "SHA-1 not served by the guard provider"       sh -c "[ \"$BACKEND\" = default ] && openssl list -digest-algorithms | grep -q '@ base'"
+
+# Local TLS 1.3 handshake through the provider (fixed port; no `ss` dependency).
+PORT=${LEXCIPHER_TLS_PORT:-44330}
+openssl s_server -accept "$PORT" -naccept 1 -key "$WORK/k3072.pem" -cert "$WORK/c.pem" -tls1_3 -quiet > "$WORK/srv.log" 2>&1 &
+SRV=$!
+HEXPORT=$(printf '%04X' "$PORT")
+for _ in $(seq 50); do grep -q ":$HEXPORT 00000000:0000 0A" /proc/net/tcp /proc/net/tcp6 2>/dev/null && break; sleep 0.1; done
+expect ok   "TLS 1.3 handshake (s_client ↔ s_server, both via lexcipher)" sh -c "echo Q | timeout 10 openssl s_client -connect 127.0.0.1:$PORT -tls1_3 -brief 2>&1 | grep -q 'Protocol version: TLSv1.3'"
+kill $SRV 2>/dev/null
+
+# Fail-closed paths.
+cp "$WORK/policy.bin" "$WORK/bad.bin"; printf 'X' | dd of="$WORK/bad.bin" bs=1 seek=0 conv=notrunc 2>/dev/null
+expect fail "corrupted policy → no crypto at all (fail closed)"  env LEXCIPHER_TEST_POLICY_PATH="$WORK/bad.bin" sh -c "echo hi | openssl dgst -sha256"
+expect fail "missing policy → fail closed"                         env LEXCIPHER_TEST_POLICY_PATH="$WORK/nope.bin" sh -c "echo hi | openssl dgst -sha256"
+chmod 0666 "$WORK/policy.bin"
+expect fail "world-writable policy → fail closed"                  sh -c "echo hi | openssl dgst -sha256"
+chmod 0644 "$WORK/policy.bin"
+other=$([ "$BACKEND" = fips ] && echo default || echo fips)
+expect fail "backend mismatch (policy=$BACKEND, cnf=$other) → fail closed" env LEXCIPHER_BACKEND="$other" sh -c "echo hi | openssl dgst -sha256"
+
+# Signed policies with a release-like build: no unsigned policies accepted.
+SIGNED_TARGET="$TARGET/signed-only"
+CARGO_TARGET_DIR="$SIGNED_TARGET" cargo build -q --manifest-path "$ROOT/Cargo.toml" -p lexcipher-provider --features test-policy-path || exit 1
+KEY="$ROOT/tests/keys/TEST-ONLY-policy-signing.pem"
+"$TARGET/debug/lexcipherctl" build "$WORK/profile.yaml" --out "$WORK/signed.bin" --sign-key "$KEY" 2>/dev/null
+"$TARGET/debug/lexcipherctl" build "$WORK/profile.yaml" --out "$WORK/wrongkey.bin" --sign-key "$ROOT/tests/keys/TEST-ONLY-wrong-key.pem" 2>/dev/null
+cp "$WORK/signed.bin" "$WORK/tampered.bin"; printf '\x05' | dd of="$WORK/tampered.bin" bs=1 seek=200 conv=notrunc 2>/dev/null
+REL="LEXCIPHER_MODULE=$SIGNED_TARGET/debug/liblexcipher_provider.so"
+expect ok   "signed policy accepted by a release-like build"   env $REL LEXCIPHER_TEST_POLICY_PATH="$WORK/signed.bin" sh -c "echo hi | openssl dgst -sha256"
+expect fail "  … and MD5 still denied under it"                  env $REL LEXCIPHER_TEST_POLICY_PATH="$WORK/signed.bin" sh -c "echo hi | openssl dgst -md5"
+expect fail "unsigned policy rejected by a release-like build" env $REL LEXCIPHER_TEST_POLICY_PATH="$WORK/policy.bin" sh -c "echo hi | openssl dgst -sha256"
+expect fail "policy signed by an untrusted key rejected"        env $REL LEXCIPHER_TEST_POLICY_PATH="$WORK/wrongkey.bin" sh -c "echo hi | openssl dgst -sha256"
+expect fail "tampered signed policy rejected"                   env $REL LEXCIPHER_TEST_POLICY_PATH="$WORK/tampered.bin" sh -c "echo hi | openssl dgst -sha256"
+
+echo "== $pass passed, $fail failed =="
+[ $fail -eq 0 ]

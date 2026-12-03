@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/lexcipher-format", "crates/lexcipher-ossl-sys", "crates/lexcipher-provider"]
+members = ["crates/lexcipher-format", "crates/lexcipher-ossl-sys", "crates/lexcipher-provider", "crates/lexcipherctl"]
 
 [workspace.package]
 version = "0.1.0"

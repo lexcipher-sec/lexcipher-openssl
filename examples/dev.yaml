@@ -1,0 +1,39 @@
+# Development policy used by the core test suite (tests/integration/core.sh). Not a compliance policy.
+# Shows the full schema: per-class defaults, wildcard patterns, parameterised rules and
+# TLS lists. Every name is checked against the registry (`lexcipherctl registry list <class>`).
+schema_version: 1
+profile_id: example-dev
+epoch: 1
+validity: { days: 30 }
+backend: default            # core.sh rewrites this to `fips` for the FIPS run
+min_openssl: "3.0"
+default_action: allow       # dev: permissive; real policies use deny
+standard_ref: "lexcipher example: development"
+
+tls:
+  mode: enforce             # provider-side TLS group / sigalg filtering 
+  min_protocol: TLSv1.2
+  tls13_ciphersuites: [TLS_AES_256_GCM_SHA384, TLS_AES_128_GCM_SHA256]
+  tls12_ciphers: [ECDHE-ECDSA-AES256-GCM-SHA384, ECDHE-RSA-AES256-GCM-SHA384]
+  groups: [X25519MLKEM768, x25519, secp384r1, secp256r1]
+  signature_algorithms:
+    [rsa_pss_rsae_sha256, rsa_pss_rsae_sha384, ecdsa_secp384r1_sha384, ecdsa_secp256r1_sha256, ed25519]
+
+crypto:
+  algorithms:
+    digests:
+      deny: [MD5, MD4, MD5-SHA1, MD2, MDC2]
+    ciphers:
+      deny: [RC4, 'RC4-*', 'DES-*', 'DESX-*', DES3-WRAP, 'BF-*', 'CAST5-*', 'IDEA-*',
+             'RC2-*', 'RC5-*', 'SEED-*', 'ARIA-*', 'CAMELLIA-*']
+      allow: [CAMELLIA-256-CBC]      # exact name beats the CAMELLIA-* pattern
+    rand:
+      deny: [TEST-RAND]
+
+  rsa:
+    keygen: { min_bits: 3072, max_bits: 16384, min_e: 65537, mode: enforce }
+    sign:   { min_bits: 3072, paddings: [pss], mode: enforce }
+    verify: { min_bits: 2048, paddings: [pss, pkcs1], mode: audit }
+
+audit:
+  enabled: true

@@ -1,4 +1,4 @@
-# fmt, clippy and unit tests.
+# fmt, clippy, unit tests and the release-artifact check.
 name: ci
 on:
   push:
@@ -13,6 +13,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 jobs:
+  # Build jobs run on EL10: the provider needs OpenSSL >= 3.5 headers;
+  # ubuntu-24.04 ships 3.0, which lacks e.g. OSSL_CAPABILITY_TLS_SIGALG_*.
   lint-unit:
     name: lint + unit tests
     runs-on: ubuntu-24.04
@@ -20,16 +22,35 @@ jobs:
     steps:
       - run: dnf -y -q install gcc openssl-devel pkgconf-pkg-config git binutils
       - uses: actions/checkout@v4
+      # TEST anchor for dev builds; $GITHUB_WORKSPACE is the path inside the container.
+      - run: echo "LEXCIPHER_TRUST_ANCHORS=$GITHUB_WORKSPACE/tests/keys/TEST-ONLY-anchors.hex" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with: { components: "rustfmt, clippy" }
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets --features lexcipher-provider/dev -- -D warnings
+      - run: cargo test --workspace --features lexcipher-provider/dev
+  release-artifact:
+    name: release artifact check
+    runs-on: ubuntu-24.04
+    container: almalinux:10
+    steps:
+      - run: dnf -y -q install gcc openssl-devel pkgconf-pkg-config git binutils
+      - uses: actions/checkout@v4
+      - run: echo "LEXCIPHER_TRUST_ANCHORS=$GITHUB_WORKSPACE/tests/keys/TEST-ONLY-anchors.hex" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+      # A real release embeds the production anchor; the job proves that a build without
+      # dev features and without the TEST anchor passes the check (and that the check
+      # catches the TEST anchor).
+      - run: |
+          LEXCIPHER_TRUST_ANCHORS= cargo build --release -p lexcipher-provider
+          tools/check-release-so.sh target/release/liblexcipher_provider.so
+          cargo build --release -p lexcipher-provider --target-dir target/withtest
+          ! tools/check-release-so.sh target/withtest/release/liblexcipher_provider.so
   # Single required check for branch protection.
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [lint-unit]
+    needs: [lint-unit, release-artifact]
     runs-on: ubuntu-24.04
     steps:
       - run: '[ "${{ contains(needs.*.result, ''failure'') || contains(needs.*.result, ''cancelled'') }}" = false ]'

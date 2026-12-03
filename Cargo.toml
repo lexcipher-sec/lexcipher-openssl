@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/lexcipher-format", "crates/lexcipher-ossl-sys"]
+members = ["crates/lexcipher-format", "crates/lexcipher-ossl-sys", "crates/lexcipher-provider"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 zerocopy = { version = "0.8", features = ["derive"] }
+libc = "0.2"
 lexcipher-format = { path = "crates/lexcipher-format" }
 lexcipher-ossl-sys = { path = "crates/lexcipher-ossl-sys" }
 

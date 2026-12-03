@@ -148,6 +148,33 @@ fn parse_version(d: &mut Diag, v: &str) -> (u8, u8) {
 
 // ------------------------------------------------------------------------------------
 
+/// Denials that are valid policy but are known to break common software. Warnings only:
+/// the policy author decides.
+fn compat_warnings(d: &mut Diag, p: &Payload) {
+    let denied = |class, name| {
+        p.alg_mode(class, registry::lookup(class, name).map(|a| a.idx)) == AlgMode::Deny
+    };
+    if denied(AlgClass::Cipher, "AES-256-CBC") {
+        d.warn(
+            "AES-256-CBC denied: OpenSSL encrypts TLS session tickets with AES-256-CBC, so \
+             TLS servers fail handshakes unless they disable tickets (SSL_OP_NO_TICKET)",
+        );
+    }
+    if denied(AlgClass::Digest, "SHA1") {
+        d.warn(
+            "SHA1 denied: tools that use SHA-1 as an identifier rather than for security \
+             (e.g. apk-tools 2.x package hashes, git object ids via OpenSSL) stop working; \
+             consider `audit` for SHA1",
+        );
+    }
+    if denied(AlgClass::Digest, "SHA2-224") {
+        d.warn(
+            "SHA2-224 denied: software that probes or uses SHA-224 (e.g. pip via \
+             hashlib.sha224) fails; consider `audit` for SHA2-224",
+        );
+    }
+}
+
 pub fn compile(p: &Profile, now_unix: i64) -> Result<Compiled, Vec<String>> {
     let mut d = Diag::default();
 
@@ -382,6 +409,7 @@ pub fn compile(p: &Profile, now_unix: i64) -> Result<Compiled, Vec<String>> {
 
     let payload = *b.payload();
     crosscheck(&mut d, p, &payload);
+    compat_warnings(&mut d, &payload);
 
     if d.errors.is_empty() {
         Ok(Compiled {
@@ -624,6 +652,20 @@ default_action: allow
 
     fn with(extra: &str) -> String {
         format!("{BASE}{extra}")
+    }
+
+    #[test]
+    fn compatibility_warnings() {
+        let c = build(&with(
+            "crypto:\n  algorithms:\n    ciphers: { deny: [AES-256-CBC] }\n    digests: { deny: [SHA1, SHA2-224] }\n",
+        ))
+        .expect("compiles");
+        let w = c.warnings.join("\n");
+        assert!(w.contains("AES-256-CBC denied"), "{w}");
+        assert!(w.contains("SHA1 denied"), "{w}");
+        assert!(w.contains("SHA2-224 denied"), "{w}");
+        let quiet = build(&with("crypto: {}\n")).expect("compiles");
+        assert!(!quiet.warnings.iter().any(|w| w.contains(" denied:")));
     }
 
     #[test]

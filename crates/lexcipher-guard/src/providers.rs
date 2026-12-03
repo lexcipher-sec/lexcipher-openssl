@@ -251,14 +251,19 @@ pub unsafe extern "C" fn OSSL_LIB_CTX_free(ctx: P) {
 // ---------------------------------------------------------------- configuration
 
 /// After an application loaded configuration into `ctx` (NULL = default context).
+///
+/// Only when lexcipher governs the context: on a host where OpenSSL's configuration does
+/// not load lexcipher at all, `default` is simply OpenSSL's normal state, and stopping
+/// every program that reads a configuration file would only break the host.
 fn after_config(api: &'static CStr, ctx: P) {
     if is_internal(ctx) {
         return;
     }
-    if let Some(bad) = ossl::activated(ctx)
-        .into_iter()
-        .find(|n| ossl::is_forbidden_builtin(n))
-    {
+    let active = ossl::activated(ctx);
+    if !active.iter().any(|n| ossl::is_lexcipher(n)) {
+        return;
+    }
+    if let Some(bad) = active.into_iter().find(|n| ossl::is_forbidden_builtin(n)) {
         let k = Call { api, op: "config" };
         k.refuse(&bad, "activated by configuration; stopping the process");
         eprintln!(

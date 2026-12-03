@@ -4,11 +4,131 @@
 
 <h1 align="center">lexcipher-openssl</h1>
 
-<p align="center"><b>Crypto policy, enforced inside every OpenSSL 3 process.</b></p>
+<p align="center">
+  <b>Crypto policy, enforced inside every OpenSSL 3 process.</b><br>
+  An OpenSSL 3 provider that allows, denies or audits algorithms, key sizes and TLS
+  parameters according to one signed policy.
+</p>
 
-An OpenSSL 3 provider that allows, denies or audits algorithms, key sizes and TLS
-parameters according to one signed policy.
+<p align="center">
+  <a href="https://github.com/lexcipher-sec/lexcipher-openssl/actions/workflows/ci.yml"><img src="https://github.com/lexcipher-sec/lexcipher-openssl/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <img src="https://img.shields.io/badge/OpenSSL-3.5%20%7C%203.6%20%7C%204.0-B3261E" alt="OpenSSL 3.5 | 3.6 | 4.0">
+  <img src="https://img.shields.io/badge/rust-1.88%2B-151515" alt="Rust 1.88+">
+  <a href="https://github.com/lexcipher-sec/lexcipher-openssl/releases"><img src="https://img.shields.io/github/v/release/lexcipher-sec/lexcipher-openssl?include_prereleases&color=B3261E" alt="release"></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/lexcipher-sec/lexcipher-openssl"><img src="https://api.scorecard.dev/projects/github.com/lexcipher-sec/lexcipher-openssl/badge" alt="OpenSSF Scorecard"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-151515" alt="Apache-2.0"></a>
+</p>
 
-> **Status:** work in progress. The components land here one pull request at a time.
+---
 
-Licensed under [Apache-2.0](LICENSE).
+> **Status: pre-release (0.x).** The policy format, YAML schema and CLI may change in
+> minor releases. See the [changelog](CHANGELOG.md).
+
+## What it does
+
+Applications keep calling OpenSSL exactly as they do today. `lexcipher` loads as a
+provider in front of the real one (`default` or `fips`) and decides, for every fetch and
+every operation, whether the policy allows it:
+
+| Layer | What is checked | How |
+|---|---|---|
+| Algorithm tables | Digests, ciphers, MACs, KDFs, signatures, KEMs… | Denied algorithms are never offered: the fetch fails |
+| Operations | RSA / EC key sizes, curves, paddings, PBKDF2 iterations, HMAC keys | Checked at `init` / keygen time |
+| TLS capabilities | TLS groups and signature algorithms | Filtered from what the provider advertises to libssl |
+| TLS configuration | Protocol versions, cipher suites | Generated libssl / crypto-policies configuration |
+
+Every rule can be `enforce` (refuse) or `audit` (allow and log), and every decision can
+be sent to `lexcipher-auditd`.
+
+**Fail closed.** If the policy is missing, unsigned, expired, corrupted or older than the
+installed one, the provider refuses to load, and a guard provider stops OpenSSL from
+quietly falling back to `default`.
+
+**No crypto of its own.** Every algorithm is still implemented by OpenSSL. lexcipher only
+decides what may run.
+
+## Components
+
+| Crate | Role |
+|---|---|
+| `lexcipher-provider` | The OpenSSL 3 provider (`liblexcipher_provider.so`) |
+| `lexcipherctl` | Compiles YAML policies into signed `policy.bin`, generates OpenSSL configuration, installs and rolls back policies |
+| `lexcipher-auditd` | Collects audit events: JSON lines, a hash-chained log, Prometheus metrics |
+| `lexcipher-format` | The `policy.bin` format, shared by the compiler and the provider (`no_std`) |
+| `lexcipher-ossl-sys` | Minimal OpenSSL 3 FFI, generated from the system headers |
+
+## Install
+
+Packages are attached to every [release](https://github.com/lexcipher-sec/lexcipher-openssl/releases):
+
+| System | Command |
+|---|---|
+| EL10 (AlmaLinux / Rocky / RHEL 10) | `sudo dnf install ./lexcipher-<version>-1.x86_64.rpm` (or `aarch64`) |
+| Debian 13 | `sudo apt install ./lexcipher_<version>_amd64.deb` (or `arm64`) |
+| Container | `docker pull ghcr.io/lexcipher-sec/lexcipher-openssl:<version>` |
+| Other Linux (OpenSSL ≥ 3.5) | `lexcipher-<version>-linux-<arch>-<distro>.tar.gz` |
+
+Every file has a SHA-256 in `SHA256SUMS` and a build provenance attestation:
+`gh attestation verify <file> -R lexcipher-sec/lexcipher-openssl`.
+
+Release builds only accept policies signed by the lexcipher-sec release key. To enforce
+your own policies, build from source with your own anchor:
+`LEXCIPHER_TRUST_ANCHORS=<file> cargo build --release` (`lexcipherctl anchor key.pem`
+prints the line).
+
+## Try it from source
+
+Requires Linux, Rust 1.88+, and OpenSSL ≥ 3.5 with headers (`openssl-devel` /
+`libssl-dev`). This uses a **development** build and the test-only signing key; it needs
+no root and touches no system configuration.
+
+```sh
+export LEXCIPHER_TRUST_ANCHORS=$PWD/tests/keys/TEST-ONLY-anchors.hex
+cargo build -p lexcipher-provider --features dev -p lexcipherctl
+
+# YAML policy → signed policy.bin + an openssl.cnf that loads the provider
+target/debug/lexcipherctl build examples/strict.yaml --out /tmp/policy.bin \
+    --sign-key tests/keys/TEST-ONLY-policy-signing.pem
+target/debug/lexcipherctl gen openssl-cnf examples/strict.yaml \
+    --module $PWD/target/debug/liblexcipher_provider.so > /tmp/lexcipher.cnf
+
+export OPENSSL_CONF=/tmp/lexcipher.cnf LEXCIPHER_TEST_POLICY_PATH=/tmp/policy.bin
+echo hi | openssl dgst -sha256                                # allowed
+echo hi | openssl dgst -md5                                   # denied
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048  # denied: strict requires 3072
+```
+
+Release builds have no test hooks: they read the policy only from `/etc/lexcipher/`, and
+accept only policies signed by the keys compiled in at build time
+(`LEXCIPHER_TRUST_ANCHORS`). On a host, `lexcipherctl apply` installs a policy, checks it
+with a smoke test, and keeps the previous one for `lexcipherctl rollback`.
+
+## Policies
+
+Policies are YAML. [`examples/`](examples/) has three starting points:
+
+- [`strict.yaml`](examples/strict.yaml): deny by default, TLS 1.2+, RSA ≥ 3072, PQC-ready groups.
+- [`transitional.yaml`](examples/transitional.yaml): deny by default, with legacy interop kept in `audit` mode.
+- [`dev.yaml`](examples/dev.yaml): allow by default, with a deny list; used by the test suite.
+
+They are examples, not compliance claims: map each rule to the standard you follow.
+
+## Testing
+
+```sh
+cargo test --workspace --features lexcipher-provider/dev
+tests/all.sh                        # integration suites against the local OpenSSL
+tests/containers/run.sh el10        # EL10: default + FIPS backends, pkcs11, valgrind, apply
+tests/containers/run.sh 3.6         # Wolfi with OpenSSL 3.6 (also: 4.0)
+```
+
+CI runs all of these on every pull request.
+
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Please report vulnerabilities privately as
+described in [SECURITY.md](SECURITY.md), not in public issues.
+
+## License
+
+[Apache-2.0](LICENSE)

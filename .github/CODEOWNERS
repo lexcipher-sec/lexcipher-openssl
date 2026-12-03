@@ -1,1 +1,21 @@
-* @taha2samy-3
+# Default: both maintainers.
+*                                   @taha2samy-3 @AboEl3iz
+
+# Provider runtime and FFI.
+/crates/lexcipher-provider/         @taha2samy-3
+/crates/lexcipher-ossl-sys/         @taha2samy-3
+
+# Control plane, audit collector, packaging and test infrastructure.
+/crates/lexcipherctl/               @AboEl3iz
+/crates/lexcipher-auditd/           @AboEl3iz
+/packaging/                         @AboEl3iz
+/tests/                             @AboEl3iz
+/examples/                          @AboEl3iz
+
+# Security-critical: policy format, registry, signing keys, release checks, CI. Both owners.
+/crates/lexcipher-format/           @taha2samy-3 @AboEl3iz
+/tests/keys/                        @taha2samy-3 @AboEl3iz
+/tools/                             @taha2samy-3 @AboEl3iz
+/.github/                           @taha2samy-3 @AboEl3iz
+/deny.toml                          @taha2samy-3 @AboEl3iz
+/SECURITY.md                        @taha2samy-3 @AboEl3iz

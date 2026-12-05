@@ -21,6 +21,7 @@ impl SigVerifier for AcceptAll {
 const ALL_SIG_ALGS: &[SigAlg] = &[SigAlg::None, SigAlg::EcdsaP384Sha384];
 
 fuzz_target!(|data: &[u8]| {
+    let _ = parse::parse_header(data);
     let Ok(u) = parse::parse_unverified(data) else {
         return;
     };

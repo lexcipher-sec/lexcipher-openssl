@@ -8,8 +8,10 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 pub const MAGIC: [u8; 4] = *b"LXCP";
 pub const FORMAT_VERSION: u16 = 3;
+pub const FORMAT_VERSION_V2: u16 = 2;
 pub const HEADER_LEN: u16 = 96;
 pub const PAYLOAD_LEN: u32 = 1600;
+pub const PAYLOAD_LEN_V2: u32 = 1408;
 pub const TRAILER_HEADER_LEN: usize = 8;
 pub const MAX_SIG_LEN: usize = 4096;
 pub const MAX_FILE_LEN: usize = 8192;

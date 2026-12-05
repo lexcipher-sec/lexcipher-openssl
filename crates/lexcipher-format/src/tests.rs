@@ -447,3 +447,60 @@ fn x509_chain_and_sentinel_zero() {
         Error::BadEnum("x509.mode")
     );
 }
+
+#[test]
+fn v2_rejected_at_runtime_but_readable_for_migration() {
+    use zerocopy::IntoBytes;
+    use zerocopy::little_endian::{U16, U32};
+
+    // Build a valid v2 binary (96-byte header identical to v3, 1408-byte payload + 8-byte trailer + 4-byte sig).
+    const V2_LEN: usize = PAYLOAD_LEN_V2 as usize + TRAILER_HEADER_LEN + 4;
+    let (v3, _) = encode(&sample(), SigAlg::EcdsaP384Sha384, b"good");
+    let mut v2 = [0u8; V2_LEN];
+    v2[..HEADER_LEN as usize].copy_from_slice(&v3[..HEADER_LEN as usize]);
+    v2[4..6].copy_from_slice(&FORMAT_VERSION_V2.to_le_bytes());
+    v2[8..12].copy_from_slice(&PAYLOAD_LEN_V2.to_le_bytes());
+    let trailer = SigTrailerHeader {
+        sig_alg: U16::new(SigAlg::EcdsaP384Sha384 as u16),
+        sig_len: U16::new(4),
+        reserved: U32::new(0),
+    };
+    let pl = PAYLOAD_LEN_V2 as usize;
+    v2[pl..pl + TRAILER_HEADER_LEN].copy_from_slice(trailer.as_bytes());
+    v2[pl + TRAILER_HEADER_LEN..].copy_from_slice(b"good");
+
+    // Runtime parser fails closed on v2 (too short for v3, or UnsupportedVersion when padded).
+    assert_eq!(parse::parse_unverified(&v2).err(), Some(Error::TooShort));
+    let mut padded = [0u8; MIN_FILE_LEN];
+    padded[..V2_LEN].copy_from_slice(&v2);
+    assert_eq!(
+        parse::parse_unverified(&padded).err(),
+        Some(Error::UnsupportedVersion(2))
+    );
+
+    // Header parser supports both v2 (for lexcipherctl apply/status upgrades) and v3.
+    let h2 = parse::parse_header(&v2).expect("v2 header readable");
+    assert_eq!(h2.header.format_version.get(), 2);
+    assert_eq!(h2.profile_id(), "test-profile");
+    assert_eq!(h2.header.epoch.get(), 7);
+    assert_eq!(h2.sig_alg, SigAlg::EcdsaP384Sha384);
+    assert_eq!(h2.sig_len, 4);
+
+    // Corrupted length / unsupported v1 still fail closed in parse_header.
+    assert_eq!(
+        parse::parse_header(&v2[..V2_LEN - 1]).err(),
+        Some(Error::LengthMismatch)
+    );
+    let mut v1 = v2;
+    v1[4..6].copy_from_slice(&1u16.to_le_bytes());
+    assert_eq!(
+        parse::parse_header(&v1).err(),
+        Some(Error::UnsupportedVersion(1))
+    );
+
+    // v3 also succeeds in parse_header.
+    let (v3_buf, v3_len) = encode(&sample(), SigAlg::EcdsaP384Sha384, b"good");
+    let h3 = parse::parse_header(&v3_buf[..v3_len]).expect("v3 header readable");
+    assert_eq!(h3.header.format_version.get(), 3);
+    assert_eq!(h3.header.epoch.get(), 7);
+}

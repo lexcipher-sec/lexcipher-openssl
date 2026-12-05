@@ -251,7 +251,37 @@ fn set_names(class: AlgClass, s: &lexcipher_format::layout::AlgSet) -> String {
 
 fn inspect(path: &str) -> Result<(), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    let u = parse::parse_unverified(&bytes).map_err(|e| e.to_string())?;
+    let u = match parse::parse_unverified(&bytes) {
+        Ok(u) => u,
+        Err(e) => {
+            if let Ok(hdr) = parse::parse_header(&bytes) {
+                let h = hdr.header;
+                println!("file:            {path} ({} bytes)", bytes.len());
+                println!(
+                    "format:          v{} (header only — rebuild with this lexcipherctl for v{})",
+                    h.format_version.get(),
+                    lexcipher_format::layout::FORMAT_VERSION
+                );
+                println!(
+                    "signature:       {:?}, {} bytes  (NOT verified by inspect)",
+                    hdr.sig_alg, hdr.sig_len
+                );
+                println!("profile_id:      {}", hdr.profile_id());
+                println!("epoch:           {}", h.epoch.get());
+                println!(
+                    "validity:        {} .. {}",
+                    h.not_before.get(),
+                    h.not_after.get()
+                );
+                println!(
+                    "backend:         {}",
+                    Backend::from_u8(h.backend).map_or("INVALID", Backend::name)
+                );
+                return Ok(());
+            }
+            return Err(e.to_string());
+        }
+    };
     let p: &Payload = u.payload_unauthenticated();
     let h = &p.header;
     println!("file:            {path} ({} bytes)", bytes.len());

@@ -24,6 +24,7 @@ echo x | openssl dgst -sha1 >/dev/null 2>&1                                   # 
 openssl kdf -keylen 32 -kdfopt digest:SHA256 -kdfopt pass:p -kdfopt hexsalt:00112233445566778899aabbccddeeff -kdfopt iter:1000 PBKDF2 >/dev/null 2>&1 & P_KDF=$!   # audit_pass
 wait $P_KDF
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 >/dev/null 2>&1   # enforce_deny
+LEXCIPHER_TEST_POLICY_PATH="$WORK/nonexistent.bin" openssl dgst -sha256 </dev/null >/dev/null 2>&1   # init_failed
 sleep 2.5   # one metrics flush interval
 kill $D; wait $D 2>/dev/null
 unset OPENSSL_CONF
@@ -36,6 +37,8 @@ check "loaded event (one per process)"                      has '"decision":"loa
 check "audit_use event: SHA1 (table mode audit)"            has '"decision":"audit_use".*"alg":"SHA1"\|"alg":"SHA1".*"decision":"audit_use"'
 check "audit_pass event: PBKDF2 1000 iterations"            has '"IterationsTooLow"'
 check "enforce_deny event: RSA-2048 keygen"                 has '"decision":"enforce_deny"'
+check "init_failed event with loader reason"                has '"decision":"init_failed".*"cannot open '
+check "metrics: init_failed counter written"                grep -q '^lexcipher_events_total{profile="",decision="init_failed",op="load",alg="policy"}' "$WORK/lexcipher.prom"
 check "kernel-verified sender pid recorded"                 has '"peer_pid":'
 check "claimed pid matches the kernel's (PBKDF2 process)"   has "\"peer_pid\":$P_KDF"
 check "no pid mismatches"                                   sh -c "! grep -q pid_mismatch '$WORK/stdout'"

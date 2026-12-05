@@ -78,6 +78,24 @@ impl Decision {
     }
 }
 
+fn send_datagram(sink: &mut Sink, bytes: &[u8]) {
+    if sink.sock.is_none() {
+        sink.sock = UnixDatagram::unbound()
+            .ok()
+            .filter(|s| s.set_nonblocking(true).is_ok())
+            .filter(|s| s.connect(socket_path()).is_ok());
+    }
+    match sink.sock.as_ref().map(|s| s.send(bytes)) {
+        Some(Ok(_)) => {
+            EMITTED.fetch_add(1, Ordering::Relaxed);
+        }
+        _ => {
+            DROPPED.fetch_add(1, Ordering::Relaxed);
+            sink.sock = None; // reconnect next time (auditd may start later)
+        }
+    }
+}
+
 /// Emit one event (subject to the policy's audit config, dedup and rate limit).
 pub(crate) fn event(
     policy: &Payload,
@@ -146,21 +164,7 @@ pub(crate) fn event(
     #[cfg(feature = "debug-audit-stderr")]
     eprintln!("lexcipher-audit: {json}");
 
-    if sink.sock.is_none() {
-        sink.sock = UnixDatagram::unbound()
-            .ok()
-            .filter(|s| s.set_nonblocking(true).is_ok())
-            .filter(|s| s.connect(socket_path()).is_ok());
-    }
-    match sink.sock.as_ref().map(|s| s.send(json.as_bytes())) {
-        Some(Ok(_)) => {
-            EMITTED.fetch_add(1, Ordering::Relaxed);
-        }
-        _ => {
-            DROPPED.fetch_add(1, Ordering::Relaxed);
-            sink.sock = None; // reconnect next time (auditd may start later)
-        }
-    }
+    send_datagram(sink, json.as_bytes());
 }
 
 /// Log a rule verdict (no-op for `Allow`).
@@ -173,15 +177,31 @@ pub(crate) fn verdict(policy: &Payload, op: &str, alg: &str, rule: &str, v: &Ver
 }
 
 pub(crate) fn init_failed(msg: &str) {
-    DROPPED.fetch_add(1, Ordering::Relaxed);
-    #[cfg(feature = "debug-audit-stderr")]
-    eprintln!(
-        "lexcipher-audit: {{\"v\":1,\"kind\":\"init_failed\",\"pid\":{},\"reason\":\"{}\"}}",
+    let t = now();
+    let mut json = format!(
+        "{{\"v\":1,\"ts\":{t},\"kind\":\"init_failed\",\"pid\":{},\"op\":\"load\",\"alg\":\"policy\",\"decision\":\"init_failed\",\"reason\":\"{}\"",
         std::process::id(),
-        esc(msg)
+        esc(msg),
     );
-    #[cfg(not(feature = "debug-audit-stderr"))]
-    let _ = msg;
+    if let Ok(exe) = std::env::current_exe() {
+        json += &format!(",\"exe\":\"{}\"", esc(&exe.to_string_lossy()));
+    }
+    json.push('}');
+
+    #[cfg(feature = "debug-audit-stderr")]
+    eprintln!("lexcipher-audit: {json}");
+
+    if let Ok(mut guard) = SINK.lock() {
+        let sink = guard.get_or_insert_with(|| Sink {
+            sock: None,
+            seen: HashMap::new(),
+            minute: 0,
+            in_minute: 0,
+        });
+        send_datagram(sink, json.as_bytes());
+    } else {
+        DROPPED.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 #[cfg(test)]
@@ -235,6 +255,16 @@ mod tests {
         assert!(
             rx.recv(&mut buf).is_err(),
             "dedup / rate limit must suppress the rest"
+        );
+        // init_failed sends directly to the audit socket even without a loaded policy.
+        init_failed("cannot open /etc/lexcipher/policy.bin: Too many levels of symbolic links");
+        let n = rx.recv(&mut buf).unwrap();
+        let failed = std::str::from_utf8(&buf[..n]).unwrap();
+        assert!(failed.contains("\"kind\":\"init_failed\""), "{failed}");
+        assert!(failed.contains("\"decision\":\"init_failed\""), "{failed}");
+        assert!(
+            failed.contains("Too many levels of symbolic links"),
+            "{failed}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

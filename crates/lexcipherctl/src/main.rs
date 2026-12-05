@@ -18,8 +18,12 @@
 //! policies are accepted by dev builds only.
 
 mod apply;
+mod check_load;
 mod compile;
 mod guard;
+#[allow(unsafe_code, dead_code, unexpected_cfgs)] // exact same POSIX loader as the provider
+#[path = "../../lexcipher-provider/src/loader.rs"]
+mod loader;
 mod native;
 // `control` / `standard_ref` are compliance metadata: parsed and type-checked now,
 // kept for reporting, not encoded into policy.bin.
@@ -39,6 +43,7 @@ const USAGE: &str = "usage:
   lexcipherctl validate <profile.yaml>
   lexcipherctl build <profile.yaml> --out <policy.bin> (--sign-key <p384.pem> | --unsigned)
   lexcipherctl verify <policy.bin> --key <p384.pem>
+  lexcipherctl check-load [policy.bin] [--anchors FILE | --key PEM] [--allow-unsigned]
   lexcipherctl anchor <p384.pem>            # hex line for LEXCIPHER_TRUST_ANCHORS
   lexcipherctl inspect <policy.bin>
   lexcipherctl registry list [class]
@@ -57,6 +62,7 @@ fn main() -> ExitCode {
         (Some("build"), Some(f)) => build(f, &args[2..]),
         (Some("inspect"), Some(f)) => inspect(f),
         (Some("verify"), Some(f)) => verify(f, &args[2..]),
+        (Some("check-load"), _) => check_load::run(&args[1..]),
         (Some("anchor"), Some(k)) => {
             sign::anchor(std::path::Path::new(k)).map(|a| println!("{}", sign::hex(&a)))
         }

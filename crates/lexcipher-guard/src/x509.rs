@@ -190,14 +190,10 @@ fn enforce_chain(ctx: P) -> c_int {
                     "x509.chain_signature",
                     Some(&v),
                 );
+                // Match libcrypto's own X509_verify_cert: report via X509_STORE_CTX +
+                // verify_cb and leave the ERR queue clean so libssl's
+                // SSL_R_CERTIFICATE_VERIFY_FAILED stays first for TLS clients like curl.
                 notify_verify_cb(ctx, X509_V_ERR_CA_MD_TOO_WEAK, i as c_int, cert);
-                ossl::raise(
-                    c"X509_verify_cert",
-                    &format!(
-                        "X509_verify_cert: {alg} denied by policy (x509.chain_signature: {:?}, observed {}, required {})",
-                        v.kind, v.observed, v.required
-                    ),
-                );
                 return 0;
             }
         }

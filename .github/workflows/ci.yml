@@ -68,11 +68,29 @@ jobs:
       # el10: default + fips backends, pkcs11 coexistence, valgrind, `apply` on a real EL system.
       # 3.6 / 4.0: Wolfi with that OpenSSL line.
       - run: CONTAINER_RT=docker tests/containers/run.sh ${{ matrix.line }}
+  k8s:
+    name: policy.bin delivery on Kubernetes (kind)
+    runs-on: ubuntu-24.04
+    env:
+      KIND_VERSION: v0.33.0
+      KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+      NODE_IMAGE: kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: kind
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/kind" "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-amd64"
+          echo "$KIND_SHA256  $RUNNER_TEMP/kind" | sha256sum -c -
+          sudo install -m 0755 "$RUNNER_TEMP/kind" /usr/local/bin/kind
+          kind version; kubectl version --client
+      # Image, ConfigMap/Secret + subPath, fsGroup → loaded; directory mount, non-root copy,
+      # 0666 → refused with the loader's message. Release loader, TEST-ONLY anchor.
+      - run: tests/k8s/run.sh
   # Single required check for branch protection.
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [lint-unit, release-artifact, integration, containers]
+    needs: [lint-unit, release-artifact, integration, containers, k8s]
     runs-on: ubuntu-24.04
     steps:
       - run: '[ "${{ contains(needs.*.result, ''failure'') || contains(needs.*.result, ''cancelled'') }}" = false ]'

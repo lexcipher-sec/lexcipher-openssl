@@ -33,9 +33,10 @@ every operation, whether the policy allows it:
 | Layer | What is checked | How |
 |---|---|---|
 | Algorithm tables | Digests, ciphers, MACs, KDFs, signatures, KEMs… | Denied algorithms are never offered: the fetch fails |
-| Operations | RSA / EC key sizes, curves, paddings, PBKDF2 iterations, HMAC keys | Checked at `init` / keygen time |
+| Operations | RSA / EC key sizes, curves, paddings, digests, PBKDF2 iterations, HMAC keys | Checked at `init` / keygen time |
 | TLS capabilities | TLS groups and signature algorithms | Filtered from what the provider advertises to libssl |
 | TLS configuration | Protocol versions, cipher suites | Generated libssl / crypto-policies configuration |
+| X.509 chains | Certificate-chain signature digests (`x509.chain_signature`) | Enforced by `lexcipher-guard` (`X509_verify_cert`) without restricting handshake signatures |
 
 Every rule can be `enforce` (refuse) or `audit` (allow and log), and every decision can
 be sent to `lexcipher-auditd`.
@@ -58,6 +59,7 @@ of the stock FIPS provider too. The optional guard (`liblexcipher_guard.so`, ena
 | `OPENSSL_CONF`, `OPENSSL_MODULES`, `OPENSSL_INIT_NO_LOAD_CONFIG`, a new `OSSL_LIB_CTX` | Configuration is pinned to the lexcipher one; new contexts load it; a config that activates `default` stops the process |
 | `dlopen` + `dlsym` (Python `ctypes`, JNI, plugins) | `dlsym` returns the guarded function |
 | Engines | `ENGINE_by_id` is refused |
+| Certificate chains (`x509.chain_signature`) | `X509_verify_cert` checks every verified certificate in the chain (excluding the trust anchor, which is trusted by configuration, and digestless signature algorithms such as Ed25519 / Ed448 / ML-DSA / SLH-DSA); TLS handshake signatures remain governed by `tls.signature_algorithms`. Internal `libcrypto` callers (`CMS_verify`, `PKCS7_verify`, `OCSP_basic_verify`) bind locally and are not interposed |
 
 The guard is preloaded into every process through `/etc/ld.so.preload`, does not link
 libcrypto, and does nothing in programs that never load OpenSSL. It cannot reach a

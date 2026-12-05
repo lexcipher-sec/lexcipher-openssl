@@ -9,4 +9,5 @@ rc=0
 for p in "$ROOT"/examples/strict.yaml "$ROOT"/examples/transitional.yaml; do "$ROOT/tests/profiles/run.sh" "$p" || rc=1; done
 "$ROOT/tests/integration/auditd.sh" || rc=1
 "$ROOT/tests/integration/guard.sh" || rc=1
+"$ROOT/tests/integration/x509.sh" || rc=1
 exit $rc

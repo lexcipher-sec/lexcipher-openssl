@@ -21,7 +21,7 @@ docker run --rm -v "$PWD:/src" -w /src \
   -e CARGO_TARGET_DIR=/src/$W/build -e CARGO_TERM_COLOR=never \
   -e LEXCIPHER_TRUST_ANCHORS=/src/tests/keys/TEST-ONLY-anchors.hex \
   docker.io/library/almalinux:10 bash -euc "
-    # `openssl`: lexcipherctl build asks the openssl CLI which algorithms it serves.
+    # openssl CLI: lexcipherctl signs the policy with it (sign.rs).
     dnf -y -q install gcc openssl openssl-devel pkgconf-pkg-config rust cargo >/dev/null
     cargo build -q --release -p lexcipher-provider -p lexcipherctl
     $W/build/release/lexcipherctl build examples/dev.yaml --out $W/ctx/policy.bin \

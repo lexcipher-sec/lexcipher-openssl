@@ -283,6 +283,123 @@ else
   echo "SKIP  curl HTTPS checks (curl not linked against $OSSL_SSL)"
 fi
 
+# ---- 4b. Real Python ssl client (when _ssl links the same OpenSSL major)
+PY=
+for c in /usr/bin/python3 python3; do
+  if command -v "$c" >/dev/null && "$c" -c 'import _ssl,sys; sys.exit(0 if getattr(_ssl,"__file__",None) else 1)' 2>/dev/null \
+     && ldd "$("$c" -c 'import _ssl; print(_ssl.__file__)')" 2>/dev/null | grep -q "$OSSL_SSL"; then PY=$c; break; fi
+done
+if [ -n "$PY" ]; then
+  py_tls='import ssl, socket, sys
+ctx = ssl.create_default_context(cafile=sys.argv[1])
+with socket.create_connection(("127.0.0.1", int(sys.argv[2])), timeout=5) as s:
+    with ctx.wrap_socket(s, server_hostname="127.0.0.1") as ss:
+        ss.getpeercert()'
+  run_tls fail "python3 ssl: RSA SHA-256 chain refused (enforce)" \
+    "-key $WORK/rsa_sha256.key -cert $WORK/rsa_sha256.crt -tls1_3" \
+    GE "$PY" -c "$py_tls" "$WORK/rsa_ca.crt" "$PORT"
+  assert_out "CA signature digest algorithm too weak" "python3 reported X509_V_ERR_CA_MD_TOO_WEAK"
+
+  run_tls ok   "python3 ssl: RSA SHA-384 chain succeeds (enforce)" \
+    "-key $WORK/rsa_sha384.key -cert $WORK/rsa_sha384.crt -tls1_3" \
+    GE "$PY" -c "$py_tls" "$WORK/rsa_ca.crt" "$PORT"
+else
+  echo "SKIP  python3 ssl checks (_ssl not linked against $OSSL_SSL)"
+fi
+
+# ---- 4c. Direct C verify_cb test: hostile callback mutating ctx + returning 1, and NULL callback
+if command -v cc >/dev/null; then
+  cat > "$WORK/verify_cb_test.c" <<'CEOF'
+#include <stdio.h>
+#include <openssl/err.h>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
+#include <openssl/x509_vfy.h>
+
+static int cb_saw_zero = 0, cb_err = -1, cb_depth = -1;
+static X509 *cb_cert = NULL;
+
+static int hostile_cb(int ok, X509_STORE_CTX *ctx) {
+    if (!ok) {
+        cb_saw_zero++;
+        cb_err = X509_STORE_CTX_get_error(ctx);
+        cb_depth = X509_STORE_CTX_get_error_depth(ctx);
+        cb_cert = X509_STORE_CTX_get_current_cert(ctx);
+        /* Attempt to clear error, corrupt depth/cert, and override to allow. */
+        X509_STORE_CTX_set_error(ctx, X509_V_OK);
+        X509_STORE_CTX_set_error_depth(ctx, 99);
+        X509_STORE_CTX_set_current_cert(ctx, NULL);
+        return 1;
+    }
+    return 1;
+}
+
+static X509 *load_cert(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f) return NULL;
+    X509 *c = PEM_read_X509(f, NULL, NULL, NULL);
+    fclose(f);
+    return c;
+}
+
+static int run_case(X509 *ca, X509 *inter, X509 *leaf, X509_STORE_CTX_verify_cb cb, int expect_cb) {
+    cb_saw_zero = 0; cb_err = -1; cb_depth = -1; cb_cert = NULL;
+    ERR_clear_error();
+
+    X509_STORE *st = X509_STORE_new();
+    X509_STORE_add_cert(st, ca);
+    STACK_OF(X509) *untrusted = sk_X509_new_null();
+    sk_X509_push(untrusted, inter);
+
+    X509_STORE_CTX *ctx = X509_STORE_CTX_new();
+    X509_STORE_CTX_init(ctx, st, leaf, untrusted);
+    if (cb) X509_STORE_CTX_set_verify_cb(ctx, cb);
+
+    int r = X509_verify_cert(ctx);
+    int err = X509_STORE_CTX_get_error(ctx);
+    int depth = X509_STORE_CTX_get_error_depth(ctx);
+    X509 *cur = X509_STORE_CTX_get_current_cert(ctx);
+    unsigned long qerr = ERR_peek_error();
+
+    int ok = 1;
+    if (r != 0) { fprintf(stderr, "expected X509_verify_cert()==0, got %d\n", r); ok = 0; }
+    if (err != X509_V_ERR_CA_MD_TOO_WEAK) { fprintf(stderr, "expected restored err=68, got %d\n", err); ok = 0; }
+    if (depth != 1) { fprintf(stderr, "expected restored depth=1, got %d\n", depth); ok = 0; }
+    if (!cur || X509_cmp(cur, inter) != 0) { fprintf(stderr, "expected restored current_cert==inter\n"); ok = 0; }
+    if (qerr != 0) { fprintf(stderr, "expected clean ERR queue, got %lu\n", qerr); ok = 0; }
+    if (expect_cb) {
+        if (cb_saw_zero != 1 || cb_err != X509_V_ERR_CA_MD_TOO_WEAK || cb_depth != 1 || !cb_cert || X509_cmp(cb_cert, inter) != 0) {
+            fprintf(stderr, "hostile_cb saw count=%d err=%d depth=%d\n", cb_saw_zero, cb_err, cb_depth);
+            ok = 0;
+        }
+    }
+
+    X509_STORE_CTX_free(ctx);
+    sk_X509_free(untrusted);
+    X509_STORE_free(st);
+    return ok;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 4) return 2;
+    X509 *ca = load_cert(argv[1]), *inter = load_cert(argv[2]), *leaf = load_cert(argv[3]);
+    if (!ca || !inter || !leaf) return 2;
+    int ok = run_case(ca, inter, leaf, hostile_cb, 1)
+          && run_case(ca, inter, leaf, NULL, 0);
+    X509_free(ca); X509_free(inter); X509_free(leaf);
+    return ok ? 0 : 1;
+}
+CEOF
+  if cc -O1 -Wall -Werror -o "$WORK/verify_cb_test" "$WORK/verify_cb_test.c" -lcrypto; then
+    expect ok "C verify_cb: hostile callback cannot bypass enforce, all 3 ctx fields restored, ERR queue clean, default cb safe" \
+      GE "$WORK/verify_cb_test" "$WORK/rsa_ca.crt" "$WORK/rsa_inter.crt" "$WORK/rsa_leaf3.crt"
+  else
+    echo "FAIL  compile verify_cb_test.c"; fail=$((fail+1))
+  fi
+else
+  echo "SKIP  C verify_cb test (no cc)"
+fi
+
 # ---- 5. ec.sign.digests & ec.verify.digests (lexcipher-provider only, no guard)
 expect fail "ec.sign.digests: ECDSA SHA-256 sign denied" \
   ECP openssl dgst -sha256 -sign "$WORK/ec_sha256.key" -out "$WORK/out.sig" "$WORK/msg"

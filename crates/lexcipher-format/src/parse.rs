@@ -164,6 +164,7 @@ pub fn check_semantics(p: &Payload, cx: &Context) -> Result<(), Error> {
         AlgMode::from_u8(*m).ok_or(Error::BadEnum("class_defaults"))?;
     }
     RuleMode::from_u8(p.tls.mode).ok_or(Error::BadEnum("tls.mode"))?;
+    RuleMode::from_u8(p.x509.mode).ok_or(Error::BadEnum("x509.mode"))?;
     if !matches!(p.tls.min_protocol, 0 | 12 | 13) {
         return Err(Error::BadEnum("tls.min_protocol"));
     }

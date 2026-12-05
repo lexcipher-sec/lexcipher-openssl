@@ -56,6 +56,16 @@ pub struct RsaFacts {
     pub digest_idx: Option<u8>,
 }
 
+/// What we observed about an EC operation. `None` = unknown / not applicable.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EcFacts {
+    /// Registry index in [`AlgClass::Curve`]. `None` = explicit parameters / unknown curve.
+    pub curve_idx: Option<u8>,
+    /// Registry index in [`AlgClass::Digest`]. `None` = not applicable (keygen, keyexch,
+    /// raw pre-hashed ECDSA); `Some(0)` = unknown digest (never allowed when `digests` is set).
+    pub digest_idx: Option<u8>,
+}
+
 /// What we observed about a PBKDF2 derivation. `None` = backend default / not set.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Pbkdf2Facts {
@@ -152,20 +162,48 @@ impl Payload {
         Verdict::from_violation(mode, v)
     }
 
-    /// EC rule: the key's curve must be in the rule's set. `curve_idx = None` means the
-    /// curve is not in the registry (explicit parameters, exotic curve) → never allowed.
-    pub fn eval_ec(&self, op: EcOp, curve_idx: Option<u8>) -> Verdict {
+    /// EC rule: the key's curve must be in the rule's set, and (when `digests` is non-empty
+    /// and a digest was observed) the digest must be in `digests`. `curve_idx = None` means
+    /// the curve is not in the registry (explicit parameters, exotic curve) → never allowed.
+    pub fn eval_ec(&self, op: EcOp, f: &EcFacts) -> Verdict {
         let r = &self.ec[op as usize];
         let mode = RuleMode::from_u8(r.mode).unwrap_or(RuleMode::Enforce);
-        let ok = curve_idx.is_some_and(|c| r.curves.contains(c));
-        let viol = if ok {
-            None
-        } else {
+        let ok = f.curve_idx.is_some_and(|c| r.curves.contains(c));
+        let viol = if !ok {
             v(
                 ViolationKind::CurveNotAllowed,
-                curve_idx.map_or(0, u64::from),
+                f.curve_idx.map_or(0, u64::from),
                 0,
             )
+        } else {
+            match f.digest_idx {
+                Some(d) if !r.digests.is_empty() && !r.digests.contains(d) => {
+                    v(ViolationKind::DigestNotAllowed, d.into(), 0)
+                }
+                _ => None,
+            }
+        };
+        Verdict::from_violation(mode, viol)
+    }
+
+    /// Certificate-chain signature digest rule (`x509.chain_signature`).
+    ///
+    /// Digestless signature algorithms (Ed25519, Ed448, ML-DSA, SLH-DSA) are exempt and
+    /// skipped by the caller; `digest_idx = None` or `Some(0)` means an unrecognized digest
+    /// and fails closed whenever the rule is active with a non-empty allow-set.
+    pub fn eval_x509_chain(&self, digest_idx: Option<u8>) -> Verdict {
+        let r = &self.x509;
+        let mode = RuleMode::from_u8(r.mode).unwrap_or(RuleMode::Enforce);
+        let viol = if !r.chain_digests.is_empty()
+            && !digest_idx.is_some_and(|d| r.chain_digests.contains(d))
+        {
+            v(
+                ViolationKind::DigestNotAllowed,
+                digest_idx.map_or(0, u64::from),
+                0,
+            )
+        } else {
+            None
         };
         Verdict::from_violation(mode, viol)
     }

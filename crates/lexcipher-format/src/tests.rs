@@ -263,15 +263,15 @@ fn rsa_rules() {
 fn golden_header_bytes() {
     let (buf, _) = encode(&sample(), SigAlg::None, b"");
     assert_eq!(&buf[0..4], b"LXCP");
-    assert_eq!(&buf[4..6], &[2, 0]); // format_version LE
+    assert_eq!(&buf[4..6], &[3, 0]); // format_version LE
     assert_eq!(&buf[6..8], &[96, 0]); // header_len
-    assert_eq!(&buf[8..12], &1408u32.to_le_bytes());
+    assert_eq!(&buf[8..12], &1600u32.to_le_bytes());
     assert_eq!(&buf[16..24], &7u64.to_le_bytes()); // epoch
     assert_eq!(buf[40], Backend::Default as u8);
     // class_defaults at 96..112; digest table at 112..176; MD5 = digest idx 1 → bits 2..3
     assert_eq!(buf[112], (AlgMode::Deny as u8) << 2);
     assert_eq!(&buf[816..818], &3072u16.to_le_bytes()); // rsa[keygen].min_bits (96+16+704)
-    assert_eq!(&buf[1408..1410], &0u16.to_le_bytes()); // trailer sig_alg = None
+    assert_eq!(&buf[1600..1602], &0u16.to_le_bytes()); // trailer sig_alg = None
 }
 
 #[test]
@@ -283,25 +283,52 @@ fn ec_pbkdf2_hmac_rules() {
     curves.insert(c("P-384"));
     let mut digests = AlgSet::EMPTY;
     digests.insert(d("SHA2-256"));
+    let mut strong = AlgSet::EMPTY;
+    strong.insert(d("SHA2-384"));
     let p = *sample()
         .ec(EcOp::Keygen, curves, RuleMode::Enforce)
         .ec(EcOp::Verify, curves, RuleMode::Audit)
+        .ec_digests(EcOp::Verify, strong)
         .pbkdf2(10_000, 16, digests, RuleMode::Enforce)
         .hmac(256, 16, RuleMode::Enforce)
         .payload();
+    let ef = |curve, digest| EcFacts {
+        curve_idx: curve,
+        digest_idx: digest,
+    };
     assert_eq!(
-        p.eval_ec(EcOp::Keygen, Some(c("secp384r1"))),
+        p.eval_ec(EcOp::Keygen, &ef(Some(c("secp384r1")), None)),
         Verdict::Allow
     );
     assert!(
-        matches!(p.eval_ec(EcOp::Keygen, Some(c("secp256k1"))), Verdict::Deny(v) if v.kind == ViolationKind::CurveNotAllowed)
+        matches!(p.eval_ec(EcOp::Keygen, &ef(Some(c("secp256k1")), None)), Verdict::Deny(v) if v.kind == ViolationKind::CurveNotAllowed)
     );
-    assert!(matches!(p.eval_ec(EcOp::Keygen, None), Verdict::Deny(_)));
     assert!(matches!(
-        p.eval_ec(EcOp::Verify, Some(c("P-256"))),
-        Verdict::Audit(_)
+        p.eval_ec(EcOp::Keygen, &ef(None, None)),
+        Verdict::Deny(_)
     ));
-    assert_eq!(p.eval_ec(EcOp::Sign, None), Verdict::Allow); // rule off
+    assert!(matches!(
+        p.eval_ec(EcOp::Verify, &ef(Some(c("P-256")), Some(d("SHA2-384")))),
+        Verdict::Audit(v) if v.kind == ViolationKind::CurveNotAllowed
+    ));
+    assert_eq!(
+        p.eval_ec(EcOp::Verify, &ef(Some(c("P-384")), Some(d("SHA2-384")))),
+        Verdict::Allow
+    );
+    assert!(matches!(
+        p.eval_ec(EcOp::Verify, &ef(Some(c("P-384")), Some(d("SHA2-256")))),
+        Verdict::Audit(v) if v.kind == ViolationKind::DigestNotAllowed
+    ));
+    // Raw pre-hashed verify (no digest observed) is not blocked by `digests`; unknown sentinel 0 is.
+    assert_eq!(
+        p.eval_ec(EcOp::Verify, &ef(Some(c("P-384")), None)),
+        Verdict::Allow
+    );
+    assert!(matches!(
+        p.eval_ec(EcOp::Verify, &ef(Some(c("P-384")), Some(0))),
+        Verdict::Audit(v) if v.kind == ViolationKind::DigestNotAllowed && v.observed == 0
+    ));
+    assert_eq!(p.eval_ec(EcOp::Sign, &ef(None, None)), Verdict::Allow); // rule off
 
     let k = |iterations, salt_len, digest| Pbkdf2Facts {
         iterations,
@@ -332,5 +359,91 @@ fn ec_pbkdf2_hmac_rules() {
     );
     assert!(
         matches!(p.eval_hmac(&h(Some(384), Some(8))), Verdict::Deny(v) if v.kind == ViolationKind::KeyTooShort)
+    );
+}
+
+#[test]
+fn x509_chain_and_sentinel_zero() {
+    use crate::layout::AlgSet;
+    let d = |n| registry::lookup(AlgClass::Digest, n).unwrap().idx;
+    let mut allowed = AlgSet::EMPTY;
+    allowed.insert(d("SHA2-384"));
+    allowed.insert(d("SHA2-512"));
+
+    // Off rule always allows.
+    let off = *sample().payload();
+    assert_eq!(off.eval_x509_chain(Some(d("SHA2-256"))), Verdict::Allow);
+    assert_eq!(off.eval_x509_chain(None), Verdict::Allow);
+
+    // Enforce mode.
+    let enf = *sample().x509_chain(allowed, RuleMode::Enforce).payload();
+    assert_eq!(enf.eval_x509_chain(Some(d("SHA2-384"))), Verdict::Allow);
+    assert_eq!(enf.eval_x509_chain(Some(d("SHA2-512"))), Verdict::Allow);
+    assert!(matches!(
+        enf.eval_x509_chain(Some(d("SHA2-256"))),
+        Verdict::Deny(v) if v.kind == ViolationKind::DigestNotAllowed && v.observed == u64::from(d("SHA2-256"))
+    ));
+    assert!(matches!(
+        enf.eval_x509_chain(None),
+        Verdict::Deny(v) if v.kind == ViolationKind::DigestNotAllowed && v.observed == 0
+    ));
+    assert!(matches!(
+        enf.eval_x509_chain(Some(0)),
+        Verdict::Deny(v) if v.kind == ViolationKind::DigestNotAllowed && v.observed == 0
+    ));
+
+    // Audit mode.
+    let aud = *sample().x509_chain(allowed, RuleMode::Audit).payload();
+    assert!(matches!(
+        aud.eval_x509_chain(Some(d("SHA2-256"))),
+        Verdict::Audit(v) if v.kind == ViolationKind::DigestNotAllowed
+    ));
+
+    // Sentinel 0 can NEVER match any AlgSet, even a malformed all-ones bitmask.
+    let all_ones = AlgSet([0xff; 32]);
+    assert!(!all_ones.contains(0));
+    let mut p = *sample()
+        .rsa_digests(RsaOp::Verify, all_ones)
+        .ec(EcOp::Verify, all_ones, RuleMode::Enforce)
+        .ec_digests(EcOp::Verify, all_ones)
+        .x509_chain(all_ones, RuleMode::Enforce)
+        .payload();
+    p.rsa[RsaOp::Verify as usize].mode = RuleMode::Enforce as u8;
+    let rsa_unknown = RsaFacts {
+        bits: 3072,
+        e: None,
+        padding: Some(padding::PSS),
+        digest_idx: Some(0),
+    };
+    assert!(matches!(
+        p.eval_rsa(RsaOp::Verify, &rsa_unknown),
+        Verdict::Deny(v) if v.kind == ViolationKind::DigestNotAllowed
+    ));
+    assert!(matches!(
+        p.eval_ec(
+            EcOp::Verify,
+            &EcFacts {
+                curve_idx: Some(1),
+                digest_idx: Some(0),
+            }
+        ),
+        Verdict::Deny(v) if v.kind == ViolationKind::DigestNotAllowed
+    ));
+    assert!(matches!(
+        p.eval_x509_chain(Some(0)),
+        Verdict::Deny(v) if v.kind == ViolationKind::DigestNotAllowed
+    ));
+
+    // Invalid x509.mode rejected by semantic validation.
+    let mut bad = *sample().payload();
+    bad.x509.mode = 99;
+    let mut buf = [0u8; MAX_FILE_LEN];
+    let n = builder::encode(&bad, SigAlg::None, b"", &mut buf).unwrap();
+    assert_eq!(
+        parse::parse_unverified(&buf[..n])
+            .unwrap()
+            .verify(&AcceptAll, &cx(ALL))
+            .unwrap_err(),
+        Error::BadEnum("x509.mode")
     );
 }

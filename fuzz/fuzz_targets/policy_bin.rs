@@ -8,7 +8,7 @@
 use lexcipher_format::model::{EcOp, RsaOp, SigAlg};
 use lexcipher_format::parse::{self, Context, SigVerifier};
 use lexcipher_format::registry::{self, AlgClass};
-use lexcipher_format::{Backend, HmacFacts, Pbkdf2Facts, RsaFacts};
+use lexcipher_format::{Backend, EcFacts, HmacFacts, Pbkdf2Facts, RsaFacts};
 use libfuzzer_sys::fuzz_target;
 
 struct AcceptAll;
@@ -56,9 +56,17 @@ fuzz_target!(|data: &[u8]| {
         let _ = p.eval_rsa(op, &RsaFacts::default());
     }
     for op in [EcOp::Keygen, EcOp::Sign, EcOp::Verify, EcOp::KeyExch] {
-        let _ = p.eval_ec(op, Some(b(8)));
-        let _ = p.eval_ec(op, None);
+        let _ = p.eval_ec(
+            op,
+            &EcFacts {
+                curve_idx: Some(b(8)),
+                digest_idx: Some(b(14)),
+            },
+        );
+        let _ = p.eval_ec(op, &EcFacts::default());
     }
+    let _ = p.eval_x509_chain(Some(b(15)));
+    let _ = p.eval_x509_chain(None);
     let _ = p.eval_pbkdf2(&Pbkdf2Facts {
         iterations: Some(u64::from(b(9)) * 1000),
         salt_len: Some(usize::from(b(10))),

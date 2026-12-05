@@ -7,6 +7,8 @@ schema and the CLI may change in minor releases.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-05
+
 ### Changed
 
 - **Breaking: `policy.bin` format v3** (`PAYLOAD_LEN = 1600`, adding `x509.chain_signature`
@@ -31,6 +33,9 @@ schema and the CLI may change in minor releases.
 - **EC signature digest rules (`crypto.ec.sign.digests` and `crypto.ec.verify.digests`):**
   parity with `crypto.rsa.{sign,verify}.digests`, enforced by `lexcipher-provider` across
   both standalone `ECDSA` and composite `ECDSA-*` signature algorithms.
+- Tests: `tests/k8s/run.sh` checks on a kind cluster which ways of delivering
+  `policy.bin` to a Pod pass the loader checks (image, `ConfigMap`/`Secret` with `subPath`,
+  `image` volume, `hostPath`, OpenShift-style arbitrary UID) and which are refused.
 
 ## [0.2.1] - 2026-12-04
 
@@ -142,7 +147,8 @@ First public pre-release.
   so not every operation-level rule applies to them. `tests/integration/pkcs11.sh`
   reports these as known gaps.
 
-[Unreleased]: https://github.com/lexcipher-sec/lexcipher-openssl/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/lexcipher-sec/lexcipher-openssl/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/lexcipher-sec/lexcipher-openssl/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/lexcipher-sec/lexcipher-openssl/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/lexcipher-sec/lexcipher-openssl/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/lexcipher-sec/lexcipher-openssl/releases/tag/v0.1.0

@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 lexcipher-format.workspace = true
+libc.workspace = true
 zerocopy.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = "2"

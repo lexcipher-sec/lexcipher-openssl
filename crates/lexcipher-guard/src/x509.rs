@@ -253,10 +253,10 @@ mod tests {
     fn chain_check_limit_cases() {
         assert_eq!(check_limit(-1, 0), 0); // error / empty
         assert_eq!(check_limit(0, 0), 0); // empty chain
-        assert_eq!(check_limit(2, 1), 1); // [leaf, root] -> skip root
+        assert_eq!(check_limit(2, 1), 1); // [leaf, root] or [leaf, trusted_partial_inter] -> skip anchor
         assert_eq!(check_limit(3, 2), 2); // [leaf, inter, root] -> skip root
         assert_eq!(check_limit(3, 1), 2); // [leaf, inter_in_store, root] -> still check inter
-        assert_eq!(check_limit(2, 1), 1); // [leaf, trusted_partial_inter] -> skip anchor
+        assert_eq!(check_limit(4, 2), 3); // [leaf, inter1, inter2_in_store, root] -> skip root
         assert_eq!(check_limit(1, 0), 0); // [pinned_self_signed] -> skip anchor
         assert_eq!(check_limit(1, 1), 1); // [untrusted_self_signed] -> check it
         assert_eq!(check_limit(2, 2), 2); // [untrusted_leaf, untrusted_inter] -> check both

@@ -358,8 +358,21 @@ fn restore(l: &Layout) -> Result<(), String> {
 
 pub fn rollback(root: &Path) -> Result<(), String> {
     let l = Layout::new(root);
-    if !prev(&l.policy()).exists() {
+    let prev_path = prev(&l.policy());
+    if !prev_path.exists() {
         return Err("no previous policy to roll back to".into());
+    }
+    let prev_bytes =
+        std::fs::read(&prev_path).map_err(|e| format!("{}: {e}", prev_path.display()))?;
+    if let Err(e) = parse::parse_unverified(&prev_bytes) {
+        let ver = parse::parse_header(&prev_bytes)
+            .ok()
+            .map(|h| format!(" (format v{})", h.header.format_version.get()))
+            .unwrap_or_default();
+        return Err(format!(
+            "refusing rollback to {}{ver}: {e} — this runtime cannot load it; rebuild and run `lexcipherctl apply` with a v{FORMAT_VERSION} policy instead",
+            prev_path.display()
+        ));
     }
     // The installed file may be the broken one we are rolling back from.
     let from = installed(&l).unwrap_or(None);
@@ -526,6 +539,63 @@ crypto: {{}}
         assert_eq!(u.payload_unauthenticated().header.epoch.get(), 6);
         assert_eq!(std::fs::read(prev(&installed_path)).unwrap(), v2_bytes);
         status(&root).expect("status succeeds on v3");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rollback_refuses_v2_prev_and_allows_v3_prev() {
+        let root = std::env::temp_dir().join(format!("lexcipher-v2-rb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let pol_dir = root.join(POLICY_DIR);
+        std::fs::create_dir_all(&pol_dir).unwrap();
+        let installed_path = pol_dir.join("policy.bin");
+        let opts = Opts {
+            root: &root,
+            module: native::DEFAULT_MODULE,
+            smoke: false,
+            allow_unsigned: true,
+        };
+
+        // Start on v2 epoch 5, upgrade to v3 epoch 6 (.prev is now v2).
+        let v2_bytes = build_v2(5);
+        std::fs::write(&installed_path, &v2_bytes).unwrap();
+        let (prof6, v3_e6) = build_v3(6);
+        let src6 = root.join("v3-e6.bin");
+        std::fs::write(&src6, &v3_e6).unwrap();
+        apply(&prof6, src6.to_str().unwrap(), &opts).unwrap();
+
+        // Rollback to v2 .prev must be refused so the host is not locked out.
+        let err = rollback(&root).unwrap_err();
+        assert!(err.contains("format v2"), "{err}");
+        assert!(err.contains("lexcipherctl apply"), "{err}");
+        let live = std::fs::read(&installed_path).unwrap();
+        assert_eq!(
+            parse::parse_unverified(&live)
+                .unwrap()
+                .payload_unauthenticated()
+                .header
+                .epoch
+                .get(),
+            6
+        );
+
+        // Upgrading to v3 epoch 7 makes .prev v3 epoch 6, so rollback succeeds again.
+        let (prof7, v3_e7) = build_v3(7);
+        let src7 = root.join("v3-e7.bin");
+        std::fs::write(&src7, &v3_e7).unwrap();
+        apply(&prof7, src7.to_str().unwrap(), &opts).unwrap();
+        rollback(&root).expect("rollback to v3 .prev succeeds");
+        let after = std::fs::read(&installed_path).unwrap();
+        assert_eq!(
+            parse::parse_unverified(&after)
+                .unwrap()
+                .payload_unauthenticated()
+                .header
+                .epoch
+                .get(),
+            6
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

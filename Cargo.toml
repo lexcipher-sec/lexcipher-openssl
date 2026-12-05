@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/lexcipher-format", "crates/lexcipher-ossl-sys", "crates/lexcipher-provider", "crates/lexcipherctl", "crates/lexcipher-auditd", "crates/lexcipher-guard"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 publish = false

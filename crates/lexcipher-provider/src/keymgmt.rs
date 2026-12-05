@@ -9,7 +9,7 @@
 
 use crate::{Reason, audit, dispatch_fn, errors, ffi_guard, state};
 use core::ffi::{c_int, c_void};
-use lexcipher_format::eval::RsaFacts;
+use lexcipher_format::eval::{EcFacts, RsaFacts};
 use lexcipher_format::registry::{self, AlgClass};
 use lexcipher_format::{EcOp, RsaOp, Verdict};
 use lexcipher_ossl_sys::*;
@@ -258,13 +258,17 @@ unsafe extern "C" fn gen_gen(
             .as_deref()
             .and_then(|g| registry::lookup(AlgClass::Curve, g))
             .map(|c| c.idx);
+        let ec_facts = EcFacts {
+            curve_idx: curve,
+            digest_idx: None,
+        };
         let (rule, is_ec) = match s.kind {
             RsaKind::Ec => ("ec.keygen", true),
             _ => ("rsa.keygen", false),
         };
         let verdict = state::with_state(w.provctx, |st| {
             let v = if is_ec {
-                st.policy.eval_ec(EcOp::Keygen, curve)
+                st.policy.eval_ec(EcOp::Keygen, &ec_facts)
             } else {
                 st.policy.eval_rsa(RsaOp::Keygen, &facts)
             };

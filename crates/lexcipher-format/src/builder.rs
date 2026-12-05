@@ -125,6 +125,18 @@ impl PolicyBuilder {
         self
     }
 
+    pub fn ec_digests(mut self, op: EcOp, digests: AlgSet) -> Self {
+        self.p.ec[op as usize].digests = digests;
+        self
+    }
+
+    pub fn x509_chain(mut self, chain_digests: AlgSet, mode: RuleMode) -> Self {
+        let r = &mut self.p.x509;
+        r.chain_digests = chain_digests;
+        r.mode = mode as u8;
+        self
+    }
+
     pub fn pbkdf2(
         mut self,
         min_iterations: u32,

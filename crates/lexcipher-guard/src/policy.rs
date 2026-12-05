@@ -40,6 +40,10 @@ fn load() -> Result<Box<Payload>, String> {
     Ok(Box::new(*p))
 }
 
+pub(crate) fn get() -> Result<&'static Payload, &'static str> {
+    policy()
+}
+
 fn policy() -> Result<&'static Payload, &'static str> {
     let r = POLICY.get_or_init(|| {
         let r = load();

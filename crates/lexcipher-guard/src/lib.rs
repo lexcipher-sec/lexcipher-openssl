@@ -40,6 +40,7 @@ mod ossl;
 mod policy;
 mod providers;
 mod sym;
+mod x509;
 
 /// `cstr!("x")` / `cstr!(stringify!(x))` → `&'static CStr`.
 #[macro_export]

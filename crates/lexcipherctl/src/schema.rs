@@ -25,6 +25,8 @@ pub struct Profile {
     pub standard_ref: Option<String>,
     #[serde(default)]
     pub tls: Option<Tls>,
+    #[serde(default)]
+    pub x509: Option<X509>,
     pub crypto: Crypto,
     #[serde(default)]
     pub audit: Option<Audit>,
@@ -86,6 +88,25 @@ pub struct Tls {
     pub groups: Vec<String>,
     #[serde(default)]
     pub signature_algorithms: Vec<String>,
+}
+
+/// X.509 certificate verification layer (enforced by `lexcipher-guard` for OpenSSL
+/// and Layer 1 / agent hooks for Java).
+#[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct X509 {
+    #[serde(default)]
+    pub chain_signature: Option<X509ChainRule>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct X509ChainRule {
+    /// Digests allowed for certificate-chain signatures (excluding the trust anchor).
+    pub digests: Vec<String>,
+    pub mode: RuleModeName,
+    #[serde(default)]
+    pub control: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -200,6 +221,9 @@ pub struct EcRules {
 #[serde(deny_unknown_fields)]
 pub struct EcRule {
     pub curves: Vec<String>,
+    /// Digests allowed with this operation (`sign` / `verify` only). Empty = any digest the table allows.
+    #[serde(default)]
+    pub digests: Vec<String>,
     pub mode: RuleModeName,
     #[serde(default)]
     pub control: Option<String>,

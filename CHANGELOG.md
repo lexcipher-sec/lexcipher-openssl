@@ -7,6 +7,31 @@ schema and the CLI may change in minor releases.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking: `policy.bin` format v3** (`PAYLOAD_LEN = 1600`, adding `x509.chain_signature`
+  and `crypto.ec.{sign,verify}.digests`). The v3 runtime refuses v2 policies (fail closed);
+  rebuild and re-sign every policy with this `lexcipherctl`.
+  - **Upgrade order:** build the v3 policy, upgrade the package, then run
+    `lexcipherctl apply` straight away (a plain `dnf upgrade` on a host with a v2 policy
+    fails closed until a v3 policy is applied). Alternatively, apply a v3 policy with
+    `--root` into the image before rolling it out. `lexcipherctl apply`, `status` and
+    `inspect` read an installed v2 header for epoch anti-rollback during the upgrade, and
+    `lexcipherctl rollback` refuses to restore an unsupported v2 `.prev` policy.
+  - **`lexcipher-java`:** reads v2 only until it moves to this release. Do not point Java
+    and OpenSSL at the same v3 `policy.bin` before then.
+
+### Added
+
+- **Certificate-chain signature digest rule (`x509.chain_signature`):** restricts digests
+  used to sign certificates in verified chains (`audit` or `enforce`) without restricting
+  TLS handshake signatures (`tls.signature_algorithms`) or general digest use. Enforced by
+  `lexcipher-guard` (`X509_verify_cert`); excludes the trust anchor (RFC 5280 §6.1) and
+  digestless signature algorithms (`ED25519`, `ED448`, `ML-DSA-*`, `SLH-DSA-*`).
+- **EC signature digest rules (`crypto.ec.sign.digests` and `crypto.ec.verify.digests`):**
+  parity with `crypto.rsa.{sign,verify}.digests`, enforced by `lexcipher-provider` across
+  both standalone `ECDSA` and composite `ECDSA-*` signature algorithms.
+
 ## [0.2.1] - 2026-12-04
 
 ### Added

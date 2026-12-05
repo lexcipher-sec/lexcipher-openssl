@@ -14,8 +14,10 @@
 //! `--root DIR` installs below DIR (tests, image builds); smoke/post checks and
 //! `update-crypto-policies` then only run when DIR is `/`.
 
+use crate::guard;
 use crate::native;
-use crate::schema::{BackendName, Profile};
+use crate::schema::{BackendName, Profile, RuleModeName};
+use lexcipher_format::layout::FORMAT_VERSION;
 use lexcipher_format::parse;
 use lexcipher_format::{Backend, SigAlg};
 use std::io::Write;
@@ -166,10 +168,10 @@ fn installed(l: &Layout) -> Result<Option<Installed>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{}: {e}", p.display())),
     };
-    let u = parse::parse_unverified(&bytes).map_err(|e| format!("{}: {e}", p.display()))?;
+    let u = parse::parse_header(&bytes).map_err(|e| format!("{}: {e}", p.display()))?;
     Ok(Some(Installed {
-        profile: u.payload_unauthenticated().profile_id().to_owned(),
-        epoch: u.payload_unauthenticated().header.epoch.get(),
+        profile: u.profile_id().to_owned(),
+        epoch: u.header.epoch.get(),
         bytes,
     }))
 }
@@ -314,6 +316,17 @@ pub fn apply(profile: &Profile, policy_path: &str, o: &Opts) -> Result<(), Strin
             "point OPENSSL_CONF at etc/lexcipher/openssl.cnf or include it"
         }
     );
+    if profile
+        .x509
+        .as_ref()
+        .and_then(|x| x.chain_signature.as_ref())
+        .is_some_and(|r| r.mode != RuleModeName::Off)
+        && !guard::is_enabled(o.root)
+    {
+        eprintln!(
+            "lexcipherctl: note: x509.chain_signature is enforced by lexcipher-guard; run `lexcipherctl guard enable` for OpenSSL processes"
+        );
+    }
     Ok(())
 }
 
@@ -345,8 +358,21 @@ fn restore(l: &Layout) -> Result<(), String> {
 
 pub fn rollback(root: &Path) -> Result<(), String> {
     let l = Layout::new(root);
-    if !prev(&l.policy()).exists() {
+    let prev_path = prev(&l.policy());
+    if !prev_path.exists() {
         return Err("no previous policy to roll back to".into());
+    }
+    let prev_bytes =
+        std::fs::read(&prev_path).map_err(|e| format!("{}: {e}", prev_path.display()))?;
+    if let Err(e) = parse::parse_unverified(&prev_bytes) {
+        let ver = parse::parse_header(&prev_bytes)
+            .ok()
+            .map(|h| format!(" (format v{})", h.header.format_version.get()))
+            .unwrap_or_default();
+        return Err(format!(
+            "refusing rollback to {}{ver}: {e} — this runtime cannot load it; rebuild and run `lexcipherctl apply` with a v{FORMAT_VERSION} policy instead",
+            prev_path.display()
+        ));
     }
     // The installed file may be the broken one we are rolling back from.
     let from = installed(&l).unwrap_or(None);
@@ -368,10 +394,16 @@ pub fn status(root: &Path) -> Result<(), String> {
     match installed(&l)? {
         None => println!("no policy installed at {}", l.policy().display()),
         Some(i) => {
-            let u = parse::parse_unverified(&i.bytes).map_err(|e| e.to_string())?;
-            let h = &u.payload_unauthenticated().header;
+            let u = parse::parse_header(&i.bytes).map_err(|e| e.to_string())?;
+            let h = u.header;
             println!("profile:   {}", i.profile);
             println!("epoch:     {}", i.epoch);
+            if h.format_version.get() != FORMAT_VERSION {
+                println!(
+                    "format:    v{} (upgrade to v{FORMAT_VERSION} with `lexcipherctl apply`)",
+                    h.format_version.get()
+                );
+            }
             println!("backend:   {:?}", Backend::from_u8(h.backend));
             println!("signed:    {:?}", u.sig_alg);
             println!("valid:     {} .. {}", h.not_before.get(), h.not_after.get());
@@ -416,5 +448,155 @@ fn crypto_policies_set(with_lexcipher: bool) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("update-crypto-policies --set {target} failed"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compile;
+    use crate::schema;
+    use lexcipher_format::builder;
+    use lexcipher_format::layout::{
+        FORMAT_VERSION_V2, HEADER_LEN, MAX_FILE_LEN, PAYLOAD_LEN_V2, SigTrailerHeader,
+        TRAILER_HEADER_LEN,
+    };
+    use zerocopy::IntoBytes;
+    use zerocopy::little_endian::{U16, U32};
+
+    fn yaml(epoch: u64) -> String {
+        format!(
+            "schema_version: 1
+profile_id: migrate-test
+epoch: {epoch}
+validity: {{ days: 30 }}
+backend: default
+default_action: allow
+crypto: {{}}
+"
+        )
+    }
+
+    fn build_v3(epoch: u64) -> (Profile, Vec<u8>) {
+        let prof = schema::parse(&yaml(epoch)).unwrap();
+        let compiled = compile::compile(&prof, 1_800_000_000).unwrap();
+        let mut buf = vec![0u8; MAX_FILE_LEN];
+        let n = builder::encode(&compiled.payload, SigAlg::None, b"", &mut buf).unwrap();
+        buf.truncate(n);
+        (prof, buf)
+    }
+
+    fn build_v2(epoch: u64) -> Vec<u8> {
+        let (_, v3) = build_v3(epoch);
+        let pl = PAYLOAD_LEN_V2 as usize;
+        let mut v2 = vec![0u8; pl + TRAILER_HEADER_LEN];
+        v2[..HEADER_LEN as usize].copy_from_slice(&v3[..HEADER_LEN as usize]);
+        v2[4..6].copy_from_slice(&FORMAT_VERSION_V2.to_le_bytes());
+        v2[8..12].copy_from_slice(&PAYLOAD_LEN_V2.to_le_bytes());
+        let trailer = SigTrailerHeader {
+            sig_alg: U16::new(SigAlg::None as u16),
+            sig_len: U16::new(0),
+            reserved: U32::new(0),
+        };
+        v2[pl..pl + TRAILER_HEADER_LEN].copy_from_slice(trailer.as_bytes());
+        v2
+    }
+
+    #[test]
+    fn upgrade_from_v2_enforces_anti_rollback_and_installs_v3() {
+        let root = std::env::temp_dir().join(format!("lexcipher-v2-mig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let pol_dir = root.join(POLICY_DIR);
+        std::fs::create_dir_all(&pol_dir).unwrap();
+
+        // Pre-install a v2 policy at epoch 5.
+        let v2_bytes = build_v2(5);
+        let installed_path = pol_dir.join("policy.bin");
+        std::fs::write(&installed_path, &v2_bytes).unwrap();
+        status(&root).expect("status must read installed v2 policy");
+
+        // Attempting to apply v3 at epoch 5 must fail anti-rollback (epoch must go up).
+        let (prof5, v3_e5) = build_v3(5);
+        let src5 = root.join("v3-e5.bin");
+        std::fs::write(&src5, &v3_e5).unwrap();
+        let opts = Opts {
+            root: &root,
+            module: native::DEFAULT_MODULE,
+            smoke: false,
+            allow_unsigned: true,
+        };
+        let err = apply(&prof5, src5.to_str().unwrap(), &opts).unwrap_err();
+        assert!(err.contains("refusing epoch 5"), "{err}");
+
+        // Applying v3 at epoch 6 upgrades cleanly and backs up the v2 policy to .prev.
+        let (prof6, v3_e6) = build_v3(6);
+        let src6 = root.join("v3-e6.bin");
+        std::fs::write(&src6, &v3_e6).unwrap();
+        apply(&prof6, src6.to_str().unwrap(), &opts).expect("v2 -> v3 upgrade succeeds");
+
+        let live = std::fs::read(&installed_path).unwrap();
+        let u = parse::parse_unverified(&live).expect("installed policy is now v3");
+        assert_eq!(u.payload_unauthenticated().header.epoch.get(), 6);
+        assert_eq!(std::fs::read(prev(&installed_path)).unwrap(), v2_bytes);
+        status(&root).expect("status succeeds on v3");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rollback_refuses_v2_prev_and_allows_v3_prev() {
+        let root = std::env::temp_dir().join(format!("lexcipher-v2-rb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let pol_dir = root.join(POLICY_DIR);
+        std::fs::create_dir_all(&pol_dir).unwrap();
+        let installed_path = pol_dir.join("policy.bin");
+        let opts = Opts {
+            root: &root,
+            module: native::DEFAULT_MODULE,
+            smoke: false,
+            allow_unsigned: true,
+        };
+
+        // Start on v2 epoch 5, upgrade to v3 epoch 6 (.prev is now v2).
+        let v2_bytes = build_v2(5);
+        std::fs::write(&installed_path, &v2_bytes).unwrap();
+        let (prof6, v3_e6) = build_v3(6);
+        let src6 = root.join("v3-e6.bin");
+        std::fs::write(&src6, &v3_e6).unwrap();
+        apply(&prof6, src6.to_str().unwrap(), &opts).unwrap();
+
+        // Rollback to v2 .prev must be refused so the host is not locked out.
+        let err = rollback(&root).unwrap_err();
+        assert!(err.contains("format v2"), "{err}");
+        assert!(err.contains("lexcipherctl apply"), "{err}");
+        let live = std::fs::read(&installed_path).unwrap();
+        assert_eq!(
+            parse::parse_unverified(&live)
+                .unwrap()
+                .payload_unauthenticated()
+                .header
+                .epoch
+                .get(),
+            6
+        );
+
+        // Upgrading to v3 epoch 7 makes .prev v3 epoch 6, so rollback succeeds again.
+        let (prof7, v3_e7) = build_v3(7);
+        let src7 = root.join("v3-e7.bin");
+        std::fs::write(&src7, &v3_e7).unwrap();
+        apply(&prof7, src7.to_str().unwrap(), &opts).unwrap();
+        rollback(&root).expect("rollback to v3 .prev succeeds");
+        let after = std::fs::read(&installed_path).unwrap();
+        assert_eq!(
+            parse::parse_unverified(&after)
+                .unwrap()
+                .payload_unauthenticated()
+                .header
+                .epoch
+                .get(),
+            6
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

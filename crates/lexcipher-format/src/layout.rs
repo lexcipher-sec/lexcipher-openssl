@@ -1,4 +1,4 @@
-//! Byte layout of `policy.bin` v2.
+//! Byte layout of `policy.bin` v3.
 //!
 //! Every multi-byte integer is a `zerocopy::little_endian` type, so every struct has
 //! alignment 1: no `#[repr(packed)]`, no unaligned references.
@@ -7,9 +7,11 @@ use zerocopy::little_endian::{I64, U16, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 pub const MAGIC: [u8; 4] = *b"LXCP";
-pub const FORMAT_VERSION: u16 = 2;
+pub const FORMAT_VERSION: u16 = 3;
+pub const FORMAT_VERSION_V2: u16 = 2;
 pub const HEADER_LEN: u16 = 96;
-pub const PAYLOAD_LEN: u32 = 1408;
+pub const PAYLOAD_LEN: u32 = 1600;
+pub const PAYLOAD_LEN_V2: u32 = 1408;
 pub const TRAILER_HEADER_LEN: usize = 8;
 pub const MAX_SIG_LEN: usize = 4096;
 pub const MAX_FILE_LEN: usize = 8192;
@@ -38,11 +40,15 @@ pub struct AlgSet(pub [u8; 32]);
 impl AlgSet {
     pub const EMPTY: Self = Self([0; 32]);
 
+    /// Index 0 is reserved across every registry class (and used as the unknown-algorithm
+    /// sentinel by evaluators), so `contains(0)` is always `false`.
     pub fn contains(&self, id: u8) -> bool {
-        self.0[usize::from(id / 8)] & (1 << (id % 8)) != 0
+        id != 0 && self.0[usize::from(id / 8)] & (1 << (id % 8)) != 0
     }
     pub fn insert(&mut self, id: u8) {
-        self.0[usize::from(id / 8)] |= 1 << (id % 8);
+        if id != 0 {
+            self.0[usize::from(id / 8)] |= 1 << (id % 8);
+        }
     }
     pub fn is_empty(&self) -> bool {
         self.0.iter().all(|b| *b == 0)
@@ -106,6 +112,7 @@ pub struct EcRule {
     pub curves: AlgSet,
     pub mode: u8,
     pub reserved: [u8; 15],
+    pub digests: AlgSet,
 }
 
 #[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned, Clone, Copy, Debug)]
@@ -150,6 +157,15 @@ pub struct TlsRule {
     pub reserved: [u8; 14],
 }
 
+/// Certificate-chain signature rule (`x509.chain_signature`).
+#[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned, Clone, Copy, Debug)]
+#[repr(C)]
+pub struct X509Rule {
+    pub chain_digests: AlgSet,
+    pub mode: u8,
+    pub reserved: [u8; 15],
+}
+
 /// The signed region: bytes `[0, PAYLOAD_LEN)`.
 #[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned, Clone, Copy, Debug)]
 #[repr(C)]
@@ -167,7 +183,8 @@ pub struct Payload {
     pub hmac: HmacRule,
     pub audit: AuditConfig,
     pub tls: TlsRule,
-    pub reserved: [u8; 48],
+    pub x509: X509Rule,
+    pub reserved: [u8; 64],
 }
 
 #[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned, Clone, Copy, Debug)]
@@ -183,12 +200,13 @@ const _: () = {
     assert!(size_of::<AlgSet>() == 32);
     assert!(size_of::<Header>() == HEADER_LEN as usize);
     assert!(size_of::<RsaRule>() == 48);
-    assert!(size_of::<EcRule>() == 48);
+    assert!(size_of::<EcRule>() == 80);
     assert!(size_of::<Pbkdf2Rule>() == 48);
     assert!(size_of::<HmacRule>() == 16);
     assert!(size_of::<AuditConfig>() == 16);
     assert!(size_of::<ModeTable>() == 64);
     assert!(size_of::<TlsRule>() == 80);
+    assert!(size_of::<X509Rule>() == 48);
     assert!(size_of::<Payload>() == PAYLOAD_LEN as usize);
     assert!(size_of::<SigTrailerHeader>() == TRAILER_HEADER_LEN);
     assert!(align_of::<Payload>() == 1);
@@ -209,6 +227,7 @@ impl Payload {
             && z(&self.audit.reserved)
             && z(&self.class_defaults[crate::registry::OP_CLASSES..])
             && z(&self.tls.reserved)
+            && z(&self.x509.reserved)
             && z(&self.reserved)
     }
 

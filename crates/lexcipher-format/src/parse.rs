@@ -77,6 +77,60 @@ pub struct Unverified<'a> {
     payload: &'a Payload,
 }
 
+/// Framing-checked, **not yet authenticated** header view supporting both v2 and v3
+/// `policy.bin` files (for `lexcipherctl apply` / `status` upgrades from an installed v2
+/// policy; runtime loaders still require the current format via [`parse_unverified`]).
+pub struct UnverifiedHeader<'a> {
+    pub header: &'a Header,
+    pub sig_alg: SigAlg,
+    pub sig_len: usize,
+}
+
+impl UnverifiedHeader<'_> {
+    pub fn profile_id(&self) -> &str {
+        nul_padded_str(&self.header.profile_id)
+    }
+}
+
+/// Read and frame-check the fixed 96-byte header and trailer of a v2 or v3 policy file.
+pub fn parse_header(bytes: &[u8]) -> Result<UnverifiedHeader<'_>, Error> {
+    if bytes.len() > MAX_FILE_LEN {
+        return Err(Error::TooLong);
+    }
+    let (h, _) = Header::ref_from_prefix(bytes).map_err(|_| Error::TooShort)?;
+    if h.magic != MAGIC {
+        return Err(Error::BadMagic);
+    }
+    let expected_payload = match h.format_version.get() {
+        FORMAT_VERSION => PAYLOAD_LEN,
+        FORMAT_VERSION_V2 => PAYLOAD_LEN_V2,
+        v => return Err(Error::UnsupportedVersion(v)),
+    };
+    if h.header_len.get() != HEADER_LEN {
+        return Err(Error::BadHeaderLen);
+    }
+    if h.payload_len.get() != expected_payload {
+        return Err(Error::BadPayloadLen);
+    }
+    let pl = expected_payload as usize;
+    let rest = bytes.get(pl..).ok_or(Error::TooShort)?;
+    let (trailer, sig) = SigTrailerHeader::ref_from_prefix(rest).map_err(|_| Error::TooShort)?;
+    let sig_len = usize::from(trailer.sig_len.get());
+    if sig_len > MAX_SIG_LEN {
+        return Err(Error::SigTooLong);
+    }
+    if sig.len() != sig_len || trailer.reserved.get() != 0 {
+        return Err(Error::LengthMismatch);
+    }
+    let sig_alg = SigAlg::from_u16(trailer.sig_alg.get())
+        .ok_or(Error::UnknownSigAlg(trailer.sig_alg.get()))?;
+    Ok(UnverifiedHeader {
+        header: h,
+        sig_alg,
+        sig_len,
+    })
+}
+
 /// Steps 1–3: sizes, magic, version, lengths, trailer framing.
 pub fn parse_unverified(bytes: &[u8]) -> Result<Unverified<'_>, Error> {
     if bytes.len() < MIN_FILE_LEN {
@@ -164,6 +218,7 @@ pub fn check_semantics(p: &Payload, cx: &Context) -> Result<(), Error> {
         AlgMode::from_u8(*m).ok_or(Error::BadEnum("class_defaults"))?;
     }
     RuleMode::from_u8(p.tls.mode).ok_or(Error::BadEnum("tls.mode"))?;
+    RuleMode::from_u8(p.x509.mode).ok_or(Error::BadEnum("x509.mode"))?;
     if !matches!(p.tls.min_protocol, 0 | 12 | 13) {
         return Err(Error::BadEnum("tls.min_protocol"));
     }

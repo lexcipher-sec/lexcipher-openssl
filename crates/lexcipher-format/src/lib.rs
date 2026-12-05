@@ -10,7 +10,7 @@ pub mod model;
 pub mod parse;
 pub mod registry;
 
-pub use eval::{HmacFacts, Pbkdf2Facts, RsaFacts, Verdict, Violation, ViolationKind};
+pub use eval::{EcFacts, HmacFacts, Pbkdf2Facts, RsaFacts, Verdict, Violation, ViolationKind};
 pub use layout::Payload;
 pub use model::{AlgMode, Backend, EcOp, RsaOp, RuleMode, SigAlg};
 

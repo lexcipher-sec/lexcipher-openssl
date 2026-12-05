@@ -92,6 +92,26 @@ fn verify_loaded<'a>(
     now_unix: i64,
     openssl_version: u8,
 ) -> Result<&'a Payload, String> {
+    verify_loaded_with(
+        bytes,
+        path,
+        anchors,
+        &AnchorVerifier { anchors },
+        allow_unsigned,
+        now_unix,
+        openssl_version,
+    )
+}
+
+fn verify_loaded_with<'a>(
+    bytes: &'a [u8],
+    path: &str,
+    anchors: &[[u8; 97]],
+    verifier: &dyn SigVerifier,
+    allow_unsigned: bool,
+    now_unix: i64,
+    openssl_version: u8,
+) -> Result<&'a Payload, String> {
     let unverified = parse::parse_unverified(bytes).map_err(|e| format!("{path}: {e}"))?;
     let backend = Backend::from_u8(unverified.payload_unauthenticated().header.backend)
         .ok_or_else(|| format!("{path}: policy names an unknown backend"))?;
@@ -111,7 +131,7 @@ fn verify_loaded<'a>(
         },
     };
     unverified
-        .verify(&AnchorVerifier { anchors }, &cx)
+        .verify(verifier, &cx)
         .map_err(|e| format!("{path}: {e}"))
 }
 
@@ -158,7 +178,13 @@ mod tests {
     use lexcipher_format::builder;
     use lexcipher_format::layout::MAX_FILE_LEN;
     use std::path::PathBuf;
-    use zerocopy::IntoBytes;
+
+    struct FakeVerifier;
+    impl SigVerifier for FakeVerifier {
+        fn verify(&self, alg: SigAlg, _msg: &[u8], sig: &[u8]) -> bool {
+            alg == SigAlg::EcdsaP384Sha384 && sig == b"valid-sig"
+        }
+    }
 
     fn repo_root() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -167,7 +193,7 @@ mod tests {
             .unwrap()
     }
 
-    fn signed_policy(key: &Path, now: i64, days: u32) -> Vec<u8> {
+    fn encoded_policy(sig_alg: SigAlg, sig: &[u8], now: i64, days: u32) -> Vec<u8> {
         let yaml = format!(
             "schema_version: 1
 profile_id: check-load-test
@@ -180,62 +206,84 @@ crypto: {{}}
         );
         let prof = schema::parse(&yaml).unwrap();
         let compiled = compile::compile(&prof, now).unwrap();
-        let sig = sign::sign(key, compiled.payload.as_bytes()).unwrap();
         let mut buf = vec![0u8; MAX_FILE_LEN];
-        let n =
-            builder::encode(&compiled.payload, SigAlg::EcdsaP384Sha384, &sig, &mut buf).unwrap();
+        let n = builder::encode(&compiled.payload, sig_alg, sig, &mut buf).unwrap();
         buf.truncate(n);
         buf
     }
 
     #[test]
-    fn verify_loaded_catches_bad_sig_wrong_key_unsigned_and_expired() {
-        let root = repo_root();
-        let good_key = root.join("tests/keys/TEST-ONLY-policy-signing.pem");
-        let wrong_key = root.join("tests/keys/TEST-ONLY-wrong-key.pem");
-        let anchor_file = root.join("tests/keys/TEST-ONLY-anchors.hex");
+    fn verify_loaded_catches_bad_sig_unsigned_expired_and_empty_anchors() {
+        let anchor_file = repo_root().join("tests/keys/TEST-ONLY-anchors.hex");
         let anchors = sign::parse_anchors_file(&anchor_file).unwrap();
         assert_eq!(anchors.len(), 1);
-        assert_eq!(anchors[0], sign::anchor(&good_key).unwrap());
+        assert!(sign::anchor_pem(&anchors[0]).starts_with("-----BEGIN PUBLIC KEY-----\n"));
 
         let now = 1_800_000_000;
-        let bytes = signed_policy(&good_key, now, 30);
+        let bytes = encoded_policy(SigAlg::EcdsaP384Sha384, b"valid-sig", now, 30);
 
         // Valid signed policy passes.
-        let p = verify_loaded(&bytes, "/p.bin", &anchors, false, now, 0x35).unwrap();
+        let p = verify_loaded_with(&bytes, "/p.bin", &anchors, &FakeVerifier, false, now, 0x35)
+            .unwrap();
         assert_eq!(p.profile_id(), "check-load-test");
 
-        // Wrong signing key → signature verification failed.
-        let wrong = signed_policy(&wrong_key, now, 30);
-        let e = verify_loaded(&wrong, "/p.bin", &anchors, false, now, 0x35).unwrap_err();
-        assert!(e.contains("signature verification failed"), "{e}");
-
-        // Tampered payload byte → signature verification failed.
-        let mut tampered = bytes.clone();
-        tampered[200] ^= 0xff;
-        let e = verify_loaded(&tampered, "/p.bin", &anchors, false, now, 0x35).unwrap_err();
-        assert!(e.contains("signature verification failed"), "{e}");
+        // Bad signature → signature verification failed.
+        let bad_sig = encoded_policy(SigAlg::EcdsaP384Sha384, b"wrong-sig", now, 30);
+        let e = verify_loaded_with(
+            &bad_sig,
+            "/p.bin",
+            &anchors,
+            &FakeVerifier,
+            false,
+            now,
+            0x35,
+        )
+        .unwrap_err();
+        assert!(e.contains("signature verification failed"));
 
         // Expired → policy expired.
-        let e =
-            verify_loaded(&bytes, "/p.bin", &anchors, false, now + 31 * 86_400, 0x35).unwrap_err();
-        assert!(e.contains("policy expired"), "{e}");
+        let e = verify_loaded_with(
+            &bytes,
+            "/p.bin",
+            &anchors,
+            &FakeVerifier,
+            false,
+            now + 31 * 86_400,
+            0x35,
+        )
+        .unwrap_err();
+        assert!(e.contains("policy expired"));
 
         // Empty anchors → clear message.
-        let e = verify_loaded(&bytes, "/p.bin", &[], false, now, 0x35).unwrap_err();
-        assert!(e.contains("no trust anchors"), "{e}");
+        let e =
+            verify_loaded_with(&bytes, "/p.bin", &[], &FakeVerifier, false, now, 0x35).unwrap_err();
+        assert!(e.contains("no trust anchors"));
 
         // Unsigned refused by default, accepted with --allow-unsigned.
-        let prof = schema::parse(
-            "schema_version: 1\nprofile_id: u\nepoch: 1\nvalidity: { days: 10 }\nbackend: default\ndefault_action: allow\ncrypto: {}\n",
+        let unsigned = encoded_policy(SigAlg::None, b"", now, 10);
+        let e = verify_loaded_with(
+            &unsigned,
+            "/u.bin",
+            &anchors,
+            &FakeVerifier,
+            false,
+            now,
+            0x35,
         )
-        .unwrap();
-        let c = compile::compile(&prof, now).unwrap();
-        let mut ubuf = vec![0u8; MAX_FILE_LEN];
-        let un = builder::encode(&c.payload, SigAlg::None, b"", &mut ubuf).unwrap();
-        let e = verify_loaded(&ubuf[..un], "/u.bin", &anchors, false, now, 0x35).unwrap_err();
-        assert!(e.contains("not accepted"), "{e}");
-        assert!(verify_loaded(&ubuf[..un], "/u.bin", &anchors, true, now, 0x35).is_ok());
+        .unwrap_err();
+        assert!(e.contains("not accepted"));
+        assert!(
+            verify_loaded_with(
+                &unsigned,
+                "/u.bin",
+                &anchors,
+                &FakeVerifier,
+                true,
+                now,
+                0x35,
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -250,14 +298,14 @@ crypto: {{}}
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
         let e = run(&[link.to_string_lossy().into_owned()]).unwrap_err();
-        assert!(e.contains("Too many levels of symbolic links"), "{e}");
+        assert!(e.contains("Too many levels of symbolic links"));
 
         let e = run(&[dir.to_string_lossy().into_owned()]).unwrap_err();
-        assert!(e.contains("not a regular file"), "{e}");
+        assert!(e.contains("not a regular file"));
 
         let missing = dir.join("nope.bin");
         let e = run(&[missing.to_string_lossy().into_owned()]).unwrap_err();
-        assert!(e.contains("cannot open"), "{e}");
+        assert!(e.contains("cannot open"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

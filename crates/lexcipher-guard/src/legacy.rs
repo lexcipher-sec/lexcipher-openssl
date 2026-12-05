@@ -11,7 +11,7 @@ use core::ffi::{c_int, c_uchar, c_uint, c_ulong, c_void};
 use core::ptr::null_mut;
 use lexcipher_format::model::padding;
 use lexcipher_format::registry::AlgClass;
-use lexcipher_format::{EcOp, HmacFacts, RsaFacts, RsaOp};
+use lexcipher_format::{EcFacts, EcOp, HmacFacts, RsaFacts, RsaOp};
 
 /// `hook!{ fn NAME(args) -> RET; deny EXPR; op "x"; check |call| EXPR }`
 macro_rules! hook {
@@ -208,9 +208,14 @@ hook! {
 
 fn ec_check(k: &Call, class: AlgClass, alg: &str, op: EcOp, rule: &str, key: P) -> bool {
     let curve = ossl::ec_curve(key);
+    let facts = EcFacts {
+        curve_idx: curve_idx(curve),
+        // Legacy ECDSA_sign/verify ignore their `type` argument (callers pass 0).
+        digest_idx: None,
+    };
     k.alg(class, alg)
         && k.rule(curve.unwrap_or("explicit-curve"), rule, |p| {
-            p.eval_ec(op, curve_idx(curve))
+            p.eval_ec(op, &facts)
         })
 }
 

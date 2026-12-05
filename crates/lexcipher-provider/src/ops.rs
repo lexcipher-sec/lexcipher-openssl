@@ -19,7 +19,9 @@ use crate::{Reason, dispatch_fn, errors, ffi_guard, state};
 use core::ffi::{CStr, c_char, c_int, c_void};
 use lexcipher_format::model::padding;
 use lexcipher_format::registry::{self, AlgClass};
-use lexcipher_format::{AlgMode, EcOp, HmacFacts, Payload, Pbkdf2Facts, RsaFacts, RsaOp, Verdict};
+use lexcipher_format::{
+    AlgMode, EcFacts, EcOp, HmacFacts, Payload, Pbkdf2Facts, RsaFacts, RsaOp, Verdict,
+};
 use lexcipher_ossl_sys::*;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -56,8 +58,10 @@ pub(crate) enum Kind {
         fixed_digest: Option<u8>,
         composite: bool,
     },
-    /// `ECDSA` or a composite `ECDSA-<digest>` sigalg.
-    EcdsaSig,
+    /// `ECDSA` or a composite `ECDSA-<digest>` sigalg (fixed digest).
+    EcdsaSig {
+        fixed_digest: Option<u8>,
+    },
     Ecdh,
     Pbkdf2,
     Hmac,
@@ -250,7 +254,7 @@ fn capture_key(s: &Slot, provkey: *mut c_void, i: &mut Info) {
         Kind::RsaSig { .. } | Kind::RsaAsym => {
             i.key_bits = query_int(get, provkey, OSSL_PKEY_PARAM_BITS).map(|b| b as u32);
         }
-        Kind::EcdsaSig | Kind::Ecdh => {
+        Kind::EcdsaSig { .. } | Kind::Ecdh => {
             i.curve = Some(
                 query_str(get, provkey, OSSL_PKEY_PARAM_GROUP_NAME).and_then(|c| curve_idx(&c)),
             );
@@ -351,14 +355,27 @@ fn check_sig(ctx: *mut c_void, i: &Info, s: &Slot, dir: Dir) -> bool {
             };
             decide(i, s, op, rule, |p| p.eval_rsa(rsa_op, &facts))
         }
-        Kind::EcdsaSig => {
+        Kind::EcdsaSig { fixed_digest } => {
+            let gcp = s
+                .f(OSSL_FUNC_SIGNATURE_GET_CTX_PARAMS)
+                // SAFETY: get_ctx_params has the GetParams shape.
+                .map(|f| unsafe { core::mem::transmute::<Raw, GetParams>(f) });
+            let digest = gcp
+                .and_then(|g| query_str(g, ctx, OSSL_SIGNATURE_PARAM_DIGEST))
+                .map(|n| digest_idx(&n))
+                .or(i.digest)
+                .or(fixed_digest.map(Some));
+            let facts = EcFacts {
+                curve_idx: i.curve.flatten(),
+                // Some(None) = a digest the registry does not know → sentinel 0, never in an allow-set.
+                digest_idx: digest.map(|d| d.unwrap_or(0)),
+            };
             let rule = if dir == Dir::Sign {
                 "ec.sign"
             } else {
                 "ec.verify"
             };
-            let curve = i.curve.flatten();
-            decide(i, s, op, rule, |p| p.eval_ec(ec_op, curve))
+            decide(i, s, op, rule, |p| p.eval_ec(ec_op, &facts))
         }
         _ => true,
     }
@@ -581,7 +598,10 @@ fn msg_init(
         // SAFETY: forward.
         let r = unsafe { f(ctx, provkey, params) };
         if r == 1 {
-            update(ctx, |i| capture_key(s, provkey, i));
+            update(ctx, |i| {
+                capture_key(s, provkey, i);
+                i.digest = None;
+            });
         }
         r
     })
@@ -692,7 +712,10 @@ unsafe extern "C" fn kx_init(
         // SAFETY: forward.
         let r = unsafe { f(ctx, provkey, params) };
         if r == 1 {
-            update(ctx, |i| capture_key(s, provkey, i));
+            update(ctx, |i| {
+                capture_key(s, provkey, i);
+                i.digest = None;
+            });
         }
         r
     })
@@ -708,9 +731,12 @@ unsafe extern "C" fn kx_derive(
         let Some((f, i, s)) = backend::<Out4>(ctx, OSSL_FUNC_KEYEXCH_DERIVE) else {
             return 0;
         };
-        let curve = i.curve.flatten();
+        let facts = EcFacts {
+            curve_idx: i.curve.flatten(),
+            digest_idx: None,
+        };
         if !decide(&i, s, "derive", "ec.keyexch", |p| {
-            p.eval_ec(EcOp::KeyExch, curve)
+            p.eval_ec(EcOp::KeyExch, &facts)
         }) {
             return 0;
         }
@@ -1033,7 +1059,11 @@ pub(crate) fn kind_for(op: c_int, canonical: Option<&str>, mode: AlgMode) -> Opt
             fixed_digest: fixed("RSA-"),
             composite: c != "RSA",
         },
-        x if x == OSSL_OP_SIGNATURE && (c == "ECDSA" || c.starts_with("ECDSA-")) => Kind::EcdsaSig,
+        x if x == OSSL_OP_SIGNATURE && (c == "ECDSA" || c.starts_with("ECDSA-")) => {
+            Kind::EcdsaSig {
+                fixed_digest: fixed("ECDSA-"),
+            }
+        }
         x if x == OSSL_OP_KEYEXCH && c == "ECDH" => Kind::Ecdh,
         x if x == OSSL_OP_KDF && c == "PBKDF2" => Kind::Pbkdf2,
         x if x == OSSL_OP_MAC && c == "HMAC" => Kind::Hmac,
@@ -1220,13 +1250,13 @@ fn slot_for(
     }
     let key_get_params = match kind {
         Kind::RsaSig { .. } | Kind::RsaAsym => keys.rsa,
-        Kind::EcdsaSig | Kind::Ecdh => keys.ec,
+        Kind::EcdsaSig { .. } | Kind::Ecdh => keys.ec,
         _ => None,
     };
     if key_get_params.is_none()
         && matches!(
             kind,
-            Kind::RsaSig { .. } | Kind::RsaAsym | Kind::EcdsaSig | Kind::Ecdh
+            Kind::RsaSig { .. } | Kind::RsaAsym | Kind::EcdsaSig { .. } | Kind::Ecdh
         )
     {
         return Err(format!(

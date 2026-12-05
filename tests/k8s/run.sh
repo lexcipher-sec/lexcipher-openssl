@@ -29,6 +29,7 @@ docker run --rm -v "$PWD:/src" -w /src \
       --sign-key tests/keys/TEST-ONLY-policy-signing.pem >/dev/null
     chown -R $(id -u):$(id -g) $W"
 cp "$W/build/release/liblexcipher_provider.so" "$W/ctx/lexcipher.so"
+cp "$W/build/release/lexcipherctl" "$W/ctx/lexcipherctl"
 cat > "$W/ctx/openssl.cnf" <<'CNF'
 # What `lexcipherctl gen openssl` produces for a default-backend profile.
 openssl_conf = openssl_init
@@ -58,6 +59,7 @@ cat > "$W/ctx/Dockerfile" <<'DF'
 FROM docker.io/library/almalinux:10-minimal
 RUN microdnf -y install openssl && microdnf clean all
 COPY --chown=0:0 --chmod=0755 lexcipher.so /usr/lib64/ossl-modules/lexcipher.so
+COPY --chown=0:0 --chmod=0755 lexcipherctl /usr/bin/lexcipherctl
 COPY --chown=0:0 --chmod=0644 openssl.cnf /usr/share/lexcipher/openssl.cnf
 ENV OPENSSL_CONF=/usr/share/lexcipher/openssl.cnf
 USER 1001
@@ -91,9 +93,9 @@ kubectl create secret generic lexcipher-policy --from-file=policy.bin="$W/ctx/po
 
 # SHA-256 must work and MD5 must be denied: the policy is loaded and enforced. If the provider
 # refuses to start, the guard keeps `default` from loading and SHA-256 fails too.
-# The provider does not say why it refused a policy (the error is not printed), so the Pod
-# also prints what the loader saw.
-PROBE='["sh", "-c", "stat -c \"stat: uid=%u mode=%a %F\" /etc/lexcipher/policy.bin; echo hi | openssl dgst -sha256 && ! (echo hi | openssl dgst -md5 >/dev/null 2>&1) && echo POLICY-ENFORCED"]'
+# `lexcipherctl check-load` runs the exact same loader and anchor checks as the provider and
+# prints the refusal reason when the file is rejected.
+PROBE='["sh", "-c", "lexcipherctl check-load || true; echo hi | openssl dgst -sha256 && ! (echo hi | openssl dgst -md5 >/dev/null 2>&1) && echo POLICY-ENFORCED"]'
 
 # pod <name> <image> <extra pod-spec YAML (indented 2)> <extra container YAML (indented 6)> [extra securityContext fields]
 # RUN_AS=<uid> pod ... runs the Pod as another UID (default 1001).
@@ -130,7 +132,7 @@ expect() {
   [ "$phase" = "$want" ] || good=0
   for t in "$@"; do grep -qF -- "$t" <<<"$out" || good=0; done
   if [ $good = 1 ]; then
-    printf '  ok  %-26s %-9s %s\n' "$name" "$phase" "$(grep -m1 '^stat:' <<<"$out")"
+    printf '  ok  %-26s %-9s %s\n' "$name" "$phase" "$(grep -m1 '/etc/lexcipher/policy.bin' <<<"$out")"
   else
     printf '  XX  %-26s %-9s expected %s with: %s\n' "$name" "$phase" "$want" "$*"
     sed 's/^/        /' <<<"$out" | head -12
@@ -181,14 +183,14 @@ pod image-volume "$IMG" "  volumes: [{ name: p, image: { reference: $IMG_POLICY,
   "      volumeMounts: [{ name: p, mountPath: /etc/lexcipher, readOnly: true }]"
 
 echo "== kind $(kubectl version -o json | python3 -c 'import sys,json;print(json.load(sys.stdin)["serverVersion"]["gitVersion"])'): policy.bin delivery"
-expect baked                   Succeeded "POLICY-ENFORCED" "uid=0 mode="
-expect configmap-subpath       Succeeded "POLICY-ENFORCED" "uid=0 mode="
-expect secret-subpath-fsgroup  Succeeded "POLICY-ENFORCED" "uid=0 mode="
-expect configmap-directory     Failed    "inner_evp_generic_fetch:unsupported" "symbolic link"
-expect emptydir-nonroot-copy   Failed    "inner_evp_generic_fetch:unsupported" "uid=1001 mode=644 regular file"
-expect configmap-subpath-0666  Failed    "inner_evp_generic_fetch:unsupported" "uid=0 mode=666 regular file"
-expect hostpath-root           Succeeded "POLICY-ENFORCED" "uid=0 mode="
-expect hostpath-nonroot-owner  Failed    "inner_evp_generic_fetch:unsupported" "uid=1001 mode=644 regular file"
-expect arbitrary-uid-gid0      Succeeded "POLICY-ENFORCED" "uid=0 mode="
-expect image-volume            Succeeded "POLICY-ENFORCED" "uid=0 mode="
+expect baked                   Succeeded "POLICY-ENFORCED" "/etc/lexcipher/policy.bin: OK"
+expect configmap-subpath       Succeeded "POLICY-ENFORCED" "/etc/lexcipher/policy.bin: OK"
+expect secret-subpath-fsgroup  Succeeded "POLICY-ENFORCED" "/etc/lexcipher/policy.bin: OK"
+expect configmap-directory     Failed    "inner_evp_generic_fetch:unsupported" "Too many levels of symbolic links"
+expect emptydir-nonroot-copy   Failed    "inner_evp_generic_fetch:unsupported" "must be owned by root (uid 1001)"
+expect configmap-subpath-0666  Failed    "inner_evp_generic_fetch:unsupported" "group/world writable (mode 666)"
+expect hostpath-root           Succeeded "POLICY-ENFORCED" "/etc/lexcipher/policy.bin: OK"
+expect hostpath-nonroot-owner  Failed    "inner_evp_generic_fetch:unsupported" "must be owned by root (uid 1001)"
+expect arbitrary-uid-gid0      Succeeded "POLICY-ENFORCED" "/etc/lexcipher/policy.bin: OK"
+expect image-volume            Succeeded "POLICY-ENFORCED" "/etc/lexcipher/policy.bin: OK"
 exit $fail

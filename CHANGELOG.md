@@ -7,6 +7,17 @@ schema and the CLI may change in minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- `lexcipherctl check-load [policy.bin]`: runs the release provider's exact file-loader
+  checks (`O_NOFOLLOW`, regular file, root owner, not group/world writable), framing,
+  signature verification against the compiled-in trust anchors, and semantic checks, and
+  prints the exact refusal reason. Uses anonymous pipes (no temporary files), so it works
+  inside `readOnlyRootFilesystem: true` Kubernetes Pods.
+- Provider / guard `init_failed` events are now sent to `lexcipher-auditd` (with
+  `decision: "init_failed"` and the loader's `reason`), without adding stderr output in
+  release builds.
+
 ## [0.3.0] - 2026-12-05
 
 ### Changed

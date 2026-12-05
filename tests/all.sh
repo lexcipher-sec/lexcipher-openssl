@@ -10,4 +10,5 @@ for p in "$ROOT"/examples/strict.yaml "$ROOT"/examples/transitional.yaml; do "$R
 "$ROOT/tests/integration/auditd.sh" || rc=1
 "$ROOT/tests/integration/guard.sh" || rc=1
 "$ROOT/tests/integration/x509.sh" || rc=1
+"$ROOT/tests/integration/check-load.sh" || rc=1
 exit $rc

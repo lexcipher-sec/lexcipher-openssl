@@ -345,8 +345,17 @@ pub fn compile(p: &Profile, now_unix: i64) -> Result<Compiled, Vec<String>> {
                     rule.mode
                 ));
             }
+            if !rule.digests.is_empty() && !matches!(op, EcOp::Sign | EcOp::Verify) {
+                d.err(format!("{ctx}: digests only applies to sign / verify"));
+            }
             let set = set_of(&mut d, AlgClass::Curve, &rule.curves, &ctx);
-            b = b.ec(op, set, rule_mode(rule.mode));
+            let digests = set_of(
+                &mut d,
+                AlgClass::Digest,
+                &rule.digests,
+                &format!("{ctx}.digests"),
+            );
+            b = b.ec(op, set, rule_mode(rule.mode)).ec_digests(op, digests);
         }
     }
 
@@ -405,6 +414,26 @@ pub fn compile(p: &Profile, now_unix: i64) -> Result<Compiled, Vec<String>> {
             d.err("tls: mode audit/enforce needs non-empty groups and signature_algorithms");
         }
         b = b.tls(groups, sigalgs, min, rule_mode(t.mode));
+    }
+
+    // ---- X.509 certificate-chain rules
+    if let Some(x) = &p.x509
+        && let Some(r) = &x.chain_signature
+    {
+        let ctx = "x509.chain_signature";
+        if r.digests.is_empty() && r.mode != RuleModeName::Off {
+            d.err(format!(
+                "{ctx}: empty digest list with mode {:?} would reject every digest-signed chain",
+                r.mode
+            ));
+        }
+        let digests = set_of(
+            &mut d,
+            AlgClass::Digest,
+            &r.digests,
+            &format!("{ctx}.digests"),
+        );
+        b = b.x509_chain(digests, rule_mode(r.mode));
     }
 
     let payload = *b.payload();
@@ -469,6 +498,32 @@ fn crosscheck(d: &mut Diag, prof: &Profile, p: &Payload) {
             "AES-256-CTR",
             "CTR-DRBG (OpenSSL's default DRBG)",
         );
+    }
+
+    if p.x509.mode != RuleMode::Off as u8 && !p.x509.chain_digests.is_empty() {
+        let mut allowed_any = false;
+        let mut denied_names = Vec::new();
+        for def in registry::in_class(AlgClass::Digest) {
+            if !p.x509.chain_digests.contains(def.idx) {
+                continue;
+            }
+            if p.alg_mode(AlgClass::Digest, Some(def.idx)) == AlgMode::Deny {
+                denied_names.push(def.canonical());
+            } else {
+                allowed_any = true;
+            }
+        }
+        if !allowed_any {
+            d.err(
+                "x509.chain_signature: every allowed digest is denied by crypto.algorithms.digests",
+            );
+        } else {
+            for name in denied_names {
+                d.warn(format!(
+                    "x509.chain_signature: digest '{name}' is denied by crypto.algorithms.digests"
+                ));
+            }
+        }
     }
 
     let Some(tls) = &prof.tls else { return };
@@ -777,5 +832,66 @@ crypto:
         let c = build(&with("min_openssl: \"3.5\"\ncrypto: {}\n")).unwrap();
         assert_eq!(c.payload.header.min_openssl, 0x35);
         assert!(build(&with("min_openssl: \"2.9\"\ncrypto: {}\n")).is_err());
+    }
+
+    #[test]
+    fn x509_chain_and_ec_digests() {
+        let c = build(&with(
+            "x509:
+  chain_signature: { digests: [SHA2-384, SHA2-512], mode: enforce }
+crypto:
+  ec:
+    verify: { curves: [P-256, P-384], digests: [SHA2-384, SHA2-512], mode: enforce }
+    sign:   { curves: [P-384], digests: [SHA2-384], mode: audit }
+",
+        ))
+        .expect("compiles");
+        let d = |n| registry::lookup(AlgClass::Digest, n).unwrap().idx;
+        assert_eq!(c.payload.x509.mode, RuleMode::Enforce as u8);
+        assert!(c.payload.x509.chain_digests.contains(d("SHA2-384")));
+        assert!(!c.payload.x509.chain_digests.contains(d("SHA2-256")));
+        assert!(
+            c.payload.ec[EcOp::Verify as usize]
+                .digests
+                .contains(d("SHA2-384"))
+        );
+        assert!(
+            !c.payload.ec[EcOp::Verify as usize]
+                .digests
+                .contains(d("SHA2-256"))
+        );
+        assert!(
+            c.payload.ec[EcOp::Sign as usize]
+                .digests
+                .contains(d("SHA2-384"))
+        );
+
+        let e = build(&with(
+            "x509:
+  chain_signature: { digests: [], mode: enforce }
+crypto:
+  ec:
+    keygen: { curves: [P-384], digests: [SHA2-384], mode: enforce }
+",
+        ))
+        .err()
+        .unwrap()
+        .join("\n");
+        assert!(e.contains("empty digest list"), "{e}");
+        assert!(e.contains("digests only applies to sign / verify"), "{e}");
+
+        // Every x509.chain_signature digest denied in crypto.algorithms.digests → compile error.
+        let e = build(&with(
+            "x509:
+  chain_signature: { digests: [SHA2-384], mode: enforce }
+crypto:
+  algorithms:
+    digests: { deny: [SHA2-384] }
+",
+        ))
+        .err()
+        .unwrap()
+        .join("\n");
+        assert!(e.contains("every allowed digest is denied"), "{e}");
     }
 }

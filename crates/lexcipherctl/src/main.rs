@@ -326,9 +326,10 @@ fn inspect(path: &str) -> Result<(), String> {
         let r = &p.ec[i];
         if r.mode != 0 {
             println!(
-                "ec.{op:<13} {:?} curves={}",
+                "ec.{op:<13} {:?} curves={} digests={}",
                 RuleMode::from_u8(r.mode).unwrap_or(RuleMode::Enforce),
-                set_names(AlgClass::Curve, &r.curves)
+                set_names(AlgClass::Curve, &r.curves),
+                set_names(AlgClass::Digest, &r.digests)
             );
         }
     }
@@ -356,6 +357,13 @@ fn inspect(path: &str) -> Result<(), String> {
             p.tls.min_protocol.saturating_sub(10),
             set_names(AlgClass::TlsGroup, &p.tls.groups),
             set_names(AlgClass::TlsSigalg, &p.tls.sigalgs)
+        );
+    }
+    if p.x509.mode != 0 || !p.x509.chain_digests.is_empty() {
+        println!(
+            "x509.chain_signature {:?} digests={}",
+            RuleMode::from_u8(p.x509.mode).unwrap_or(RuleMode::Enforce),
+            set_names(AlgClass::Digest, &p.x509.chain_digests)
         );
     }
     println!(

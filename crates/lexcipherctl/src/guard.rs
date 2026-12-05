@@ -82,6 +82,10 @@ pub fn disable(root: &Path, lib: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn is_enabled(root: &Path) -> bool {
+    read(root).is_ok_and(|lines| lines.iter().any(|l| is_guard(l, DEFAULT_LIB)))
+}
+
 pub fn status(root: &Path, lib: &str) -> Result<(), String> {
     let on = read(root)?.iter().any(|l| is_guard(l, lib));
     println!("guard: {}", if on { "enabled" } else { "disabled" });

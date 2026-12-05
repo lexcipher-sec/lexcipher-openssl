@@ -14,8 +14,9 @@
 //! `--root DIR` installs below DIR (tests, image builds); smoke/post checks and
 //! `update-crypto-policies` then only run when DIR is `/`.
 
+use crate::guard;
 use crate::native;
-use crate::schema::{BackendName, Profile};
+use crate::schema::{BackendName, Profile, RuleModeName};
 use lexcipher_format::parse;
 use lexcipher_format::{Backend, SigAlg};
 use std::io::Write;
@@ -314,6 +315,17 @@ pub fn apply(profile: &Profile, policy_path: &str, o: &Opts) -> Result<(), Strin
             "point OPENSSL_CONF at etc/lexcipher/openssl.cnf or include it"
         }
     );
+    if profile
+        .x509
+        .as_ref()
+        .and_then(|x| x.chain_signature.as_ref())
+        .is_some_and(|r| r.mode != RuleModeName::Off)
+        && !guard::is_enabled(o.root)
+    {
+        eprintln!(
+            "lexcipherctl: note: x509.chain_signature is enforced by lexcipher-guard; run `lexcipherctl guard enable` for OpenSSL processes"
+        );
+    }
     Ok(())
 }
 

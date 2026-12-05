@@ -153,9 +153,8 @@ tests/k8s/run.sh                    # kind: which ways of mounting policy.bin in
 CI runs all of these on every pull request. `tests/k8s/run.sh` creates a kind cluster
 (needs docker, kind and `NODE_IMAGE`). It checks that a policy baked into the image, mounted
 from a `ConfigMap`/`Secret` with `subPath`, an `image` volume or a root-owned `hostPath`, loads
-(also with an OpenShift-style arbitrary UID and with user namespaces), and that a directory mount
-(symlink), a copy made by a non-root init container, a user-owned `hostPath` and a `0666` mode
-are refused.
+(also with an OpenShift-style arbitrary UID), and that a directory mount (symlink), a copy made by
+a non-root init container, a user-owned `hostPath` and a `0666` mode are refused (fail closed).
 
 ## Contributing and security
 

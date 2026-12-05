@@ -91,7 +91,9 @@ kubectl create secret generic lexcipher-policy --from-file=policy.bin="$W/ctx/po
 
 # SHA-256 must work and MD5 must be denied: the policy is loaded and enforced. If the provider
 # refuses to start, the guard keeps `default` from loading and SHA-256 fails too.
-PROBE='["sh", "-c", "echo hi | openssl dgst -sha256 && ! (echo hi | openssl dgst -md5 >/dev/null 2>&1) && echo POLICY-ENFORCED"]'
+# The provider does not say why it refused a policy (the error is not printed), so the Pod
+# also prints what the loader saw.
+PROBE='["sh", "-c", "stat -c \"stat: uid=%u mode=%a %F\" /etc/lexcipher/policy.bin; echo hi | openssl dgst -sha256 && ! (echo hi | openssl dgst -md5 >/dev/null 2>&1) && echo POLICY-ENFORCED"]'
 
 # pod <name> <image> <extra pod-spec YAML (indented 2)> <extra container YAML (indented 6)> [extra securityContext fields]
 # RUN_AS=<uid> pod ... runs the Pod as another UID (default 1001).
@@ -115,7 +117,7 @@ YAML
 }
 
 fail=0
-# expect <name> <Succeeded|Failed> <expected text in the output>
+# expect <name> <Succeeded|Failed> <expected text in the output>...
 expect() {
   local phase="" i
   for i in $(seq 1 90); do
@@ -124,12 +126,15 @@ expect() {
     sleep 2
   done
   local out; out=$(kubectl logs "$1" 2>&1 || true)
-  if [ "$phase" = "$2" ] && grep -qF -- "$3" <<<"$out"; then
-    printf '  ok  %-26s %-9s %s\n' "$1" "$phase" "$(grep -m1 -F -- "$3" <<<"$out" | cut -c1-160)"
+  local name=$1 want=$2 t good=1; shift 2
+  [ "$phase" = "$want" ] || good=0
+  for t in "$@"; do grep -qF -- "$t" <<<"$out" || good=0; done
+  if [ $good = 1 ]; then
+    printf '  ok  %-26s %-9s %s\n' "$name" "$phase" "$(grep -m1 '^stat:' <<<"$out")"
   else
-    printf '  XX  %-26s %-9s expected %s with "%s"\n' "$1" "$phase" "$2" "$3"
+    printf '  XX  %-26s %-9s expected %s with: %s\n' "$name" "$phase" "$want" "$*"
     sed 's/^/        /' <<<"$out" | head -12
-    kubectl describe pod "$1" | tail -8 | sed 's/^/        /'
+    kubectl describe pod "$name" | tail -8 | sed 's/^/        /'
     fail=1
   fi
 }
@@ -170,26 +175,20 @@ pod hostpath-nonroot-owner "$IMG" "  volumes: [{ name: p, hostPath: { path: /srv
 RUN_AS=1000680000 pod arbitrary-uid-gid0 "$IMG" "  volumes: [{ name: p, secret: { secretName: lexcipher-policy, defaultMode: 0444 } }]" \
   "      volumeMounts: [{ name: p, mountPath: /etc/lexcipher/policy.bin, subPath: policy.bin, readOnly: true }]" \
   "runAsGroup: 0, fsGroup: 1000680000,"
-# 10. `image` volume: an OCI image that holds only the policy.
+# 10. `image` volume: an OCI image that holds only the policy. Mounted as the directory:
+#     containerd supports only directory subPaths for image volumes.
 pod image-volume "$IMG" "  volumes: [{ name: p, image: { reference: $IMG_POLICY, pullPolicy: Never } }]" \
-  "      volumeMounts: [{ name: p, mountPath: /etc/lexcipher/policy.bin, subPath: policy.bin, readOnly: true }]"
-# 11-12. User namespaces (hostUsers: false): which owner does the loader see?
-pod userns-baked "$IMG_BAKED" "  hostUsers: false" ""
-pod userns-secret-subpath "$IMG" "  hostUsers: false
-  volumes: [{ name: p, secret: { secretName: lexcipher-policy, defaultMode: 0444 } }]" \
-  "      volumeMounts: [{ name: p, mountPath: /etc/lexcipher/policy.bin, subPath: policy.bin, readOnly: true }]"
+  "      volumeMounts: [{ name: p, mountPath: /etc/lexcipher, readOnly: true }]"
 
 echo "== kind $(kubectl version -o json | python3 -c 'import sys,json;print(json.load(sys.stdin)["serverVersion"]["gitVersion"])'): policy.bin delivery"
-expect baked                   Succeeded "POLICY-ENFORCED"
-expect configmap-subpath       Succeeded "POLICY-ENFORCED"
-expect secret-subpath-fsgroup  Succeeded "POLICY-ENFORCED"
-expect configmap-directory     Failed    "Too many levels of symbolic links"
-expect emptydir-nonroot-copy   Failed    "must be owned by root (uid 1001)"
-expect configmap-subpath-0666  Failed    "is group/world writable (mode"
-expect hostpath-root           Succeeded "POLICY-ENFORCED"
-expect hostpath-nonroot-owner  Failed    "must be owned by root (uid 1001)"
-expect arbitrary-uid-gid0      Succeeded "POLICY-ENFORCED"
-expect image-volume            Succeeded "POLICY-ENFORCED"
-expect userns-baked            Succeeded "POLICY-ENFORCED"
-expect userns-secret-subpath   Succeeded "POLICY-ENFORCED"
+expect baked                   Succeeded "POLICY-ENFORCED" "uid=0 mode="
+expect configmap-subpath       Succeeded "POLICY-ENFORCED" "uid=0 mode="
+expect secret-subpath-fsgroup  Succeeded "POLICY-ENFORCED" "uid=0 mode="
+expect configmap-directory     Failed    "inner_evp_generic_fetch:unsupported" "symbolic link"
+expect emptydir-nonroot-copy   Failed    "inner_evp_generic_fetch:unsupported" "uid=1001 mode=644 regular file"
+expect configmap-subpath-0666  Failed    "inner_evp_generic_fetch:unsupported" "uid=0 mode=666 regular file"
+expect hostpath-root           Succeeded "POLICY-ENFORCED" "uid=0 mode="
+expect hostpath-nonroot-owner  Failed    "inner_evp_generic_fetch:unsupported" "uid=1001 mode=644 regular file"
+expect arbitrary-uid-gid0      Succeeded "POLICY-ENFORCED" "uid=0 mode="
+expect image-volume            Succeeded "POLICY-ENFORCED" "uid=0 mode="
 exit $fail

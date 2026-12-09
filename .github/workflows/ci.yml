@@ -19,7 +19,7 @@ jobs:
   lint-unit:
     name: lint + unit tests
     runs-on: ubuntu-24.04
-    container: almalinux:10
+    container: almalinux:10@sha256:ccf217024b3d5e268cc208d1edb384a1edee6359370cf6ea1ecbc42254e57375
     steps:
       - run: dnf -y -q install gcc openssl-devel pkgconf-pkg-config git binutils
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -33,7 +33,7 @@ jobs:
   release-artifact:
     name: release artifact check
     runs-on: ubuntu-24.04
-    container: almalinux:10
+    container: almalinux:10@sha256:ccf217024b3d5e268cc208d1edb384a1edee6359370cf6ea1ecbc42254e57375
     steps:
       - run: dnf -y -q install gcc openssl-devel pkgconf-pkg-config git binutils
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -50,7 +50,7 @@ jobs:
   integration:
     name: integration (EL10, OpenSSL 3.5)
     runs-on: ubuntu-24.04
-    container: almalinux:10
+    container: almalinux:10@sha256:ccf217024b3d5e268cc208d1edb384a1edee6359370cf6ea1ecbc42254e57375
     steps:
       - run: dnf -y -q install gcc openssl openssl-devel pkgconf-pkg-config git binutils procps-ng diffutils findutils python3
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

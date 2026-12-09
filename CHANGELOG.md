@@ -31,6 +31,10 @@ schema and the CLI may change in minor releases.
   contexts, sticky token sessions, empty / 8 MiB messages, section order, audit mode,
   table denies, default deny (`strict`), fips backend.
 
+- `hsm.sh rules` (ECDH curves, RSA decryption size, token keygen curve / exponent / max
+  size, EdDSA), `hsm.sh platform` (`apply --pkcs11` on a real EL system next to the
+  pkcs11-provider package, lexcipher-auditd, valgrind) and the token suites on Debian 13.
+
 ### Fixed
 
 - Signature `digest_sign_update` / `digest_verify_update` (and the 3.4+ message

@@ -67,18 +67,36 @@ jobs:
       fail-fast: false
       matrix:
         token: [softhsm, kryoptic, nss]
-        suite: [keys, tls, system, edge]
+        suite: [keys, tls, system, edge, rules]
+        include:
+          # apply on the real (container) system, lexcipher-auditd, valgrind
+          - { token: softhsm, suite: platform }
     steps:
       - run: dnf -y -q install epel-release
       - run: >-
           dnf -y -q install gcc openssl openssl-devel pkgconf-pkg-config git binutils procps-ng
-          diffutils findutils pkcs11-provider opensc
+          diffutils findutils pkcs11-provider opensc valgrind crypto-policies-scripts
           ${{ matrix.token == 'softhsm' && 'softhsm' || '' }}
           ${{ matrix.token == 'kryoptic' && 'kryoptic' || '' }}
           ${{ matrix.token == 'nss' && 'nss-softokn nss-tools' || '' }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - run: tests/integration/hsm.sh ${{ matrix.token }} ${{ matrix.suite }}
+  # The same token suites on Debian 13 (pkcs11-provider, SoftHSM and NSS from Debian).
+  hsm-debian:
+    name: hsm debian13 (${{ matrix.token }})
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    strategy:
+      fail-fast: false
+      matrix: { token: [softhsm, nss] }
+    steps:
+      - run: apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl gcc libc6-dev pkg-config libssl-dev openssl git procps pkcs11-provider opensc softhsm2 libnss3 libnss3-tools >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - run: |
+          for s in keys tls system edge rules; do tests/integration/hsm.sh ${{ matrix.token }} $s || f=1; done
+          exit ${f:-0}
   containers:
     name: containers (${{ matrix.line }})
     runs-on: ubuntu-24.04
@@ -112,7 +130,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [lint-unit, release-artifact, integration, hsm, containers, k8s]
+    needs: [lint-unit, release-artifact, integration, hsm, hsm-debian, containers, k8s]
     runs-on: ubuntu-24.04
     steps:
       - run: '[ "${{ contains(needs.*.result, ''failure'') || contains(needs.*.result, ''cancelled'') }}" = false ]'

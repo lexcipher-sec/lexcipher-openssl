@@ -55,7 +55,7 @@ of the stock FIPS provider too. The optional guard (`liblexcipher_guard.so`, ena
 | Path | With the guard |
 |---|---|
 | Legacy digest, HMAC, cipher key setup, RSA, EC, DSA, DH calls | Checked against the same policy and rules; denied calls fail like the API reports failure (the few `void` key-setup functions, e.g. `RC4_set_key`, abort the process) |
-| `OSSL_PROVIDER_load(…, "default" / "legacy" / "fips")`, module paths, `add_builtin`, search path | Refused; only `lexcipher`, `base`, `null`, `pkcs11` and names in `/etc/lexcipher/providers.allow` load |
+| `OSSL_PROVIDER_load(…, "default" / "legacy" / "fips")`, module paths, `add_builtin`, search path | Refused; only `lexcipher`, `lexcipher-pkcs11`, `base`, `null` and names in `/etc/lexcipher/providers.allow` load (raw `pkcs11` included: token keys go through `lexcipher-pkcs11`) |
 | `OPENSSL_CONF`, `OPENSSL_MODULES`, `OPENSSL_INIT_NO_LOAD_CONFIG`, a new `OSSL_LIB_CTX` | Configuration is pinned to the lexcipher one; new contexts load it; a config that activates `default` stops the process |
 | `dlopen` + `dlsym` (Python `ctypes`, JNI, plugins) | `dlsym` returns the guarded function |
 | Engines | `ENGINE_by_id` is refused |

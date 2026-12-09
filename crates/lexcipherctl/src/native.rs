@@ -20,6 +20,32 @@ pub struct Opts<'a> {
     pub module: &'a str,
     /// `policy = …` in the lexcipher section (staging); `None` = provider's built-in path.
     pub policy: Option<&'a str>,
+    /// Serve PKCS#11 token keys through lexcipher (`lexcipher-pkcs11` section).
+    pub pkcs11: Option<Pkcs11<'a>>,
+}
+
+/// Host settings for the policed pkcs11-provider load. Host-specific, so they come from
+/// the command line, not from the profile.
+#[derive(Clone, Copy, Default)]
+pub struct Pkcs11<'a> {
+    /// PKCS#11 module (`pkcs11-module-path`); `None` = pkcs11-provider's default (p11-kit proxy).
+    pub module_path: Option<&'a str>,
+    /// `pkcs11-module-init-args` (module-specific, e.g. NSS softokn's `configDir=…`).
+    pub init_args: Option<&'a str>,
+    /// File holding the token PIN (`pkcs11-module-token-pin = file:…`).
+    pub pin_file: Option<&'a str>,
+}
+
+/// Provider name of the second lexcipher load that serves token keys.
+pub const PKCS11_PROVIDER: &str = "lexcipher-pkcs11";
+
+/// `[provider_sect]` lines for lexcipher's own sections.
+fn provider_lines(o: &Opts) -> String {
+    let mut s = "lexcipher = lexcipher_sect\nlexcipher_guard = lexcipher_guard_sect\n".to_string();
+    if o.pkcs11.is_some() {
+        s += &format!("{PKCS11_PROVIDER} = lexcipher_pkcs11_sect\n");
+    }
+    s
 }
 
 fn header(p: &Profile) -> String {
@@ -54,8 +80,36 @@ fn lexcipher_sections(p: &Profile, o: &Opts) -> String {
     if let Some(pol) = o.policy {
         s += &format!("policy = {pol}\n");
     }
+    s += "activate = 1\n";
+    if let Some(k) = o.pkcs11 {
+        s += &format!(
+            "\n# Token keys: the same module, loaded again around pkcs11-provider. Signing,
+# decryption and key exchange with a token key run inside the token's provider, so
+# they are policed here (key size, padding, digest, curve). Raw pkcs11 must not be
+# active next to it.
+[lexcipher_pkcs11_sect]
+module = {}
+backend = backend:{backend}
+hsm = hsm:pkcs11
+",
+            o.module
+        );
+        if let Some(pol) = o.policy {
+            s += &format!("policy = {pol}\n");
+        }
+        if let Some(m) = k.module_path {
+            s += &format!("pkcs11-module-path = {m}\n");
+        }
+        if let Some(a) = k.init_args {
+            s += &format!("pkcs11-module-init-args = {a}\n");
+        }
+        if let Some(f) = k.pin_file {
+            s += &format!("pkcs11-module-token-pin = file:{f}\n");
+        }
+        s += "activate = 1\n";
+    }
     s += &format!(
-        "activate = 1\n\n# Fail-closed guard: any active provider stops libcrypto from auto-loading\n# `default` if lexcipher refuses to initialise.\n[lexcipher_guard_sect]\nidentity = {guard}\nactivate = 1\n"
+        "\n# Fail-closed guard: any active provider stops libcrypto from auto-loading\n# `default` if lexcipher refuses to initialise.\n[lexcipher_guard_sect]\nidentity = {guard}\nactivate = 1\n"
     );
     s
 }
@@ -73,8 +127,9 @@ pub fn openssl_cnf(p: &Profile, o: &Opts) -> Result<String, String> {
         s += "ssl_conf = ssl_module\n";
     }
     s += &format!(
-        "\n[evp_properties]\ndefault_properties = {}\n\n[provider_sect]\nlexcipher = lexcipher_sect\nlexcipher_guard = lexcipher_guard_sect\n\n",
-        default_properties(p)
+        "\n[evp_properties]\ndefault_properties = {}\n\n[provider_sect]\n{}\n",
+        default_properties(p),
+        provider_lines(o)
     );
     s += &lexcipher_sections(p, o);
     if let Some(t) = tls {
@@ -133,9 +188,7 @@ pub fn el_dropin(p: &Profile, o: &Opts) -> String {
 # here are merged with (and override keys of) the system ones.
 
 [provider_sect]
-lexcipher = lexcipher_sect
-lexcipher_guard = lexcipher_guard_sect
-
+{}
 # The system config activates `default` in the parent context: lexcipher must be the only
 # source of crypto.
 [default_sect]
@@ -145,14 +198,18 @@ activate = 0
 default_properties = {}
 
 ",
+        provider_lines(o),
         default_properties(p)
     );
     s += &lexcipher_sections(p, o);
     s += &format!(
         "
-# pkcs11-provider would otherwise also serve the digests its token
-# implements, including ones this policy denies. HSM keys keep working.
+# The pkcs11-provider package activates raw pkcs11 here. Its token keys would sign,
+# decrypt and derive with no policy at all, so it stays off; token keys are served by
+# `{PKCS11_PROVIDER}` (`lexcipherctl … --pkcs11`). If something re-enables it, it
+# still must not serve the digests its token implements.
 [{EL_PKCS11_SECTION}]
+activate = 0
 pkcs11-module-block-operations = digest
 "
     );
@@ -385,6 +442,62 @@ pub fn pmod(p: &Profile) -> Result<(String, Vec<String>), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DEV: &str = include_str!("../../../examples/dev.yaml");
+
+    fn opts(pkcs11: Option<Pkcs11<'static>>) -> Opts<'static> {
+        Opts {
+            module: DEFAULT_MODULE,
+            policy: None,
+            pkcs11,
+        }
+    }
+
+    #[test]
+    fn openssl_cnf_without_pkcs11_has_no_token_section() {
+        let p = crate::schema::parse(DEV).unwrap();
+        let s = openssl_cnf(&p, &opts(None)).unwrap();
+        assert!(
+            !s.contains("lexcipher-pkcs11") && !s.contains("hsm ="),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn openssl_cnf_with_pkcs11() {
+        let p = crate::schema::parse(DEV).unwrap();
+        let k = Pkcs11 {
+            module_path: Some("/usr/lib64/pkcs11/libsofthsm2.so"),
+            init_args: None,
+            pin_file: Some("/etc/lexcipher/token.pin"),
+        };
+        let s = openssl_cnf(&p, &opts(Some(k))).unwrap();
+        assert!(s.contains("[provider_sect]\nlexcipher = lexcipher_sect\nlexcipher_guard = lexcipher_guard_sect\nlexcipher-pkcs11 = lexcipher_pkcs11_sect\n"), "{s}");
+        let sect = s.split("[lexcipher_pkcs11_sect]\n").nth(1).unwrap();
+        let sect = sect.split("\n\n").next().unwrap();
+        assert_eq!(
+            sect,
+            "module = /usr/lib64/ossl-modules/lexcipher.so\nbackend = backend:default\nhsm = hsm:pkcs11\n\
+             pkcs11-module-path = /usr/lib64/pkcs11/libsofthsm2.so\n\
+             pkcs11-module-token-pin = file:/etc/lexcipher/token.pin\nactivate = 1"
+        );
+        // Raw pkcs11 is never activated by the generated file.
+        assert!(!s.lines().any(|l| l.starts_with("pkcs11 =")), "{s}");
+    }
+
+    #[test]
+    fn el_dropin_switches_raw_pkcs11_off() {
+        let p = crate::schema::parse(DEV).unwrap();
+        for k in [None, Some(Pkcs11::default())] {
+            let s = el_dropin(&p, &opts(k));
+            let raw = s.split("[pkcs11_sect]\n").nth(1).unwrap();
+            assert!(
+                raw.starts_with("activate = 0\npkcs11-module-block-operations = digest\n"),
+                "{s}"
+            );
+            assert_eq!(s.contains("[lexcipher_pkcs11_sect]"), k.is_some(), "{s}");
+        }
+    }
 
     #[test]
     fn names() {

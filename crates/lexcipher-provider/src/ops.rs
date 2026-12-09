@@ -287,7 +287,7 @@ fn decide(
 ) -> bool {
     let r = state::with_state(i.provctx as *mut c_void, |st| {
         let v = eval(&st.policy);
-        audit::verdict(&st.policy, op, s.name, rule, &v);
+        audit::verdict(&st.policy, st.hsm, op, s.name, rule, &v);
         (v, st.policy.profile_id().to_owned())
     });
     match r {
@@ -393,6 +393,7 @@ fn on_new(si: usize, provctx: *mut c_void, ctx: *mut c_void) {
         if st.policy.alg_mode(s.class, s.idx) == AlgMode::Audit {
             audit::event(
                 &st.policy,
+                st.hsm,
                 s.class.label(),
                 s.name,
                 Decision::Use,

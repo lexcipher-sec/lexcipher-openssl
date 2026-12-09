@@ -78,7 +78,7 @@ impl Call {
         v: Option<&lexcipher_format::Violation>,
     ) -> bool {
         if let Some(p) = p {
-            audit::event(p, &self.op(), alg, Decision::EnforceDeny, rule, v);
+            audit::event(p, false, &self.op(), alg, Decision::EnforceDeny, rule, v);
         }
         let why = match v {
             Some(v) => format!(
@@ -116,7 +116,7 @@ impl Call {
         match p.alg_mode(class, idx) {
             AlgMode::Allow => true,
             AlgMode::Audit => {
-                audit::event(p, &self.op(), canon, Decision::Use, "table", None);
+                audit::event(p, false, &self.op(), canon, Decision::Use, "table", None);
                 true
             }
             _ => self.deny(Some(p), canon, "table", None),
@@ -138,7 +138,7 @@ impl Call {
         match best {
             Some(AlgMode::Allow) => true,
             Some(AlgMode::Audit) => {
-                audit::event(p, &self.op(), alg, Decision::Use, "table", None);
+                audit::event(p, false, &self.op(), alg, Decision::Use, "table", None);
                 true
             }
             _ => self.deny(Some(p), alg, "table", None),
@@ -159,7 +159,15 @@ impl Call {
         match eval(p) {
             Verdict::Allow => true,
             Verdict::Audit(v) => {
-                audit::event(p, &self.op(), alg, Decision::AuditPass, rule, Some(&v));
+                audit::event(
+                    p,
+                    false,
+                    &self.op(),
+                    alg,
+                    Decision::AuditPass,
+                    rule,
+                    Some(&v),
+                );
                 true
             }
             Verdict::Deny(v) => self.deny(Some(p), alg, rule, Some(&v)),
@@ -170,7 +178,7 @@ impl Call {
     pub(crate) fn refuse(&self, what: &str, why: &str) -> bool {
         let p = policy().ok();
         if let Some(p) = p {
-            audit::event(p, &self.op(), what, Decision::EnforceDeny, why, None);
+            audit::event(p, false, &self.op(), what, Decision::EnforceDeny, why, None);
         }
         ossl::raise(self.api, &format!("{}: {what}: {why}", self.api()));
         false

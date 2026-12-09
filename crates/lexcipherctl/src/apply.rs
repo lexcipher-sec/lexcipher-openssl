@@ -31,6 +31,7 @@ const EL_PMOD: &str = "etc/crypto-policies/policies/modules/LEXCIPHER.pmod";
 pub struct Opts<'a> {
     pub root: &'a Path,
     pub module: &'a str,
+    pub pkcs11: Option<native::Pkcs11<'a>>,
     pub smoke: bool,
     pub allow_unsigned: bool,
 }
@@ -232,6 +233,7 @@ pub fn apply(profile: &Profile, policy_path: &str, o: &Opts) -> Result<(), Strin
     let gopts = native::Opts {
         module: o.module,
         policy: Some(&staged_str),
+        pkcs11: o.pkcs11,
     };
     let staged_cnf = l.staging().join("openssl.cnf");
     write_atomic(
@@ -254,6 +256,7 @@ pub fn apply(profile: &Profile, policy_path: &str, o: &Opts) -> Result<(), Strin
     let live_opts = native::Opts {
         module: o.module,
         policy: None,
+        pkcs11: o.pkcs11,
     };
     let mut files: Vec<(PathBuf, Vec<u8>)> = vec![
         (l.policy(), bytes.clone()),
@@ -522,6 +525,7 @@ crypto: {{}}
         let opts = Opts {
             root: &root,
             module: native::DEFAULT_MODULE,
+            pkcs11: None,
             smoke: false,
             allow_unsigned: true,
         };
@@ -553,6 +557,7 @@ crypto: {{}}
         let opts = Opts {
             root: &root,
             module: native::DEFAULT_MODULE,
+            pkcs11: None,
             smoke: false,
             allow_unsigned: true,
         };

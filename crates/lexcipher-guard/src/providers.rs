@@ -1,9 +1,12 @@
 //! Keeping lexcipher in charge of every library context in the process.
 //!
 //! * Explicit provider loads from application code are limited to an allowlist
-//!   (`lexcipher`, `base`, `null`, `pkcs11`, plus `/etc/lexcipher/providers.allow`), and a
-//!   loaded provider that reports itself as OpenSSL's default / legacy / FIPS provider is
-//!   unloaded again whatever name it was loaded under.
+//!   (`lexcipher`, `lexcipher-pkcs11`, `base`, `null`, plus `/etc/lexcipher/providers.allow`),
+//!   and a loaded provider that reports itself as OpenSSL's default / legacy / FIPS provider,
+//!   or as raw pkcs11-provider, is unloaded again whatever name it was loaded under.
+//! * Raw pkcs11-provider runs token-key operations in its own provider with no policy;
+//!   token keys go through `lexcipher-pkcs11` instead. A host that really wants raw
+//!   pkcs11 lists `pkcs11` in `/etc/lexcipher/providers.allow`.
 //! * Library contexts created by providers (`OSSL_LIB_CTX_new_from_dispatch` /
 //!   `_new_child`, e.g. lexcipher's own inner context with the real backend) are exempt.
 //! * A new application library context loads the pinned configuration immediately, so it
@@ -22,7 +25,7 @@ use core::ptr::null_mut;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
-const BUILTIN_ALLOW: &[&str] = &["lexcipher", "base", "null", "pkcs11"];
+const BUILTIN_ALLOW: &[&str] = &["lexcipher", "lexcipher-pkcs11", "base", "null"];
 const ALLOW_FILE: &CStr = c"/etc/lexcipher/providers.allow";
 
 const OPENSSL_INIT_LOAD_CONFIG: u64 = 0x40;
@@ -85,6 +88,16 @@ fn name_allowed(name: &str) -> bool {
     BUILTIN_ALLOW.contains(&stem) || extra_allowed().iter().any(|a| a == stem)
 }
 
+/// A provider (by reported name) whose activation takes crypto out of the policy's hands.
+fn bypasses(reported: &str) -> bool {
+    bypasses_with(reported, extra_allowed())
+}
+
+fn bypasses_with(reported: &str, extra: &[String]) -> bool {
+    ossl::is_forbidden_builtin(reported)
+        || (ossl::is_raw_pkcs11(reported) && !extra.iter().any(|a| a == "pkcs11"))
+}
+
 fn load_allowed(k: &Call, ctx: P, name: *const c_char) -> bool {
     if is_internal(ctx) {
         return true;
@@ -104,7 +117,7 @@ fn vet_loaded(k: &Call, ctx: P, prov: P) -> P {
         return prov;
     }
     match ossl::provider_reported_name(prov) {
-        Some(r) if ossl::is_forbidden_builtin(&r) => {
+        Some(r) if bypasses(&r) => {
             if let Some(unload) = real!("OSSL_PROVIDER_unload"; fn(P) -> c_int) {
                 // SAFETY: provider handle returned by the real load just now.
                 unsafe { unload(prov) };
@@ -263,7 +276,7 @@ fn after_config(api: &'static CStr, ctx: P) {
     if !active.iter().any(|n| ossl::is_lexcipher(n)) {
         return;
     }
-    if let Some(bad) = active.into_iter().find(|n| ossl::is_forbidden_builtin(n)) {
+    if let Some(bad) = active.into_iter().find(|n| bypasses(n)) {
         let k = Call { api, op: "config" };
         k.refuse(&bad, "activated by configuration; stopping the process");
         eprintln!(
@@ -380,9 +393,9 @@ mod tests {
     fn provider_names() {
         for ok in [
             "lexcipher",
+            "lexcipher-pkcs11",
             "base",
             "null",
-            "pkcs11",
             "/usr/lib64/ossl-modules/lexcipher.so",
         ] {
             assert!(name_allowed(ok), "{ok}");
@@ -394,6 +407,8 @@ mod tests {
             "/usr/lib64/ossl-modules/legacy.so",
             "fips.so",
             "oqsprovider",
+            "pkcs11",
+            "/usr/lib64/ossl-modules/pkcs11.so",
             "",
         ] {
             assert!(!name_allowed(bad), "{bad}");
@@ -432,5 +447,20 @@ mod tests {
         ));
         assert!(!ossl::is_forbidden_builtin("OpenSSL Base Provider"));
         assert!(!ossl::is_forbidden_builtin("OpenSSL Null Provider"));
+    }
+
+    #[test]
+    fn raw_pkcs11_is_a_bypass_unless_allowed() {
+        assert!(bypasses_with("PKCS#11 Provider", &[]));
+        assert!(!bypasses_with("PKCS#11 Provider", &["pkcs11".into()]));
+        assert!(bypasses_with(
+            "OpenSSL Default Provider",
+            &["pkcs11".into()]
+        ));
+        assert!(!bypasses_with(
+            "lexcipher crypto policy provider (pkcs11 keys)",
+            &[]
+        ));
+        assert!(!bypasses_with("OpenSSL Base Provider", &[]));
     }
 }

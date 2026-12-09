@@ -1,9 +1,13 @@
 //! Policy signing: ECDSA P-384 / SHA-384 over the payload bytes.
 //!
-//! `lexcipherctl` links no crypto library: the private key is used through the `openssl` CLI
-//! (`OPENSSL_PROVIDER`/engine/pkcs11 URIs work the same way, so the key can live in an
-//! HSM). The CLI always runs with `OPENSSL_CONF=/dev/null`, so a host that already
-//! loads the lexcipher provider cannot influence how its own policy is signed.
+//! `lexcipherctl` links no crypto library: the private key is used through the `openssl` CLI.
+//! The CLI runs with `OPENSSL_CONF=/dev/null`, so a host that already loads the lexcipher
+//! provider cannot influence how its own policy is signed.
+//!
+//! Keys in an HSM: set `LEXCIPHERCTL_OPENSSL_CONF` to a configuration that activates
+//! `default` plus pkcs11-provider for the token, and pass the key as a `pkcs11:` URI
+//! (`--sign-key 'pkcs11:object=policy-signing;type=private'`). That configuration is
+//! used only for signing and must not load lexcipher.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -19,7 +23,10 @@ fn openssl(args: &[&str]) -> Result<Vec<u8>, String> {
     let o =
         Command::new(std::env::var("LEXCIPHERCTL_OPENSSL").unwrap_or_else(|_| "openssl".into()))
             .args(args)
-            .env("OPENSSL_CONF", "/dev/null")
+            .env(
+                "OPENSSL_CONF",
+                std::env::var_os("LEXCIPHERCTL_OPENSSL_CONF").unwrap_or_else(|| "/dev/null".into()),
+            )
             .output()
             .map_err(|e| format!("running openssl: {e}"))?;
     if !o.status.success() {

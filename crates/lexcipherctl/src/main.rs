@@ -7,7 +7,7 @@
 //!   lexcipherctl inspect <policy.bin>
 //!   lexcipherctl registry list [class]
 //!   lexcipherctl registry check <inventory.tsv>...
-//!   lexcipherctl gen (openssl-cnf|el-dropin|pmod) <profile.yaml> [--module P] [--policy P]
+//!   lexcipherctl gen (openssl-cnf|el-dropin|pmod) <profile.yaml> [--module P] [--policy P] [PKCS11]
 //!   lexcipherctl apply <profile.yaml> --policy <signed.bin> [--root DIR] [--module P] [--no-smoke]
 //!   lexcipherctl rollback [--root DIR]
 //!   lexcipherctl status [--root DIR]
@@ -48,11 +48,12 @@ const USAGE: &str = "usage:
   lexcipherctl inspect <policy.bin>
   lexcipherctl registry list [class]
   lexcipherctl registry check <inventory.tsv>...
-  lexcipherctl gen (openssl-cnf|el-dropin|pmod) <profile.yaml> [--module P] [--policy P]
-  lexcipherctl apply <profile.yaml> --policy <signed.bin> [--root DIR] [--module P] [--no-smoke] [--allow-unsigned]
+  lexcipherctl gen (openssl-cnf|el-dropin|pmod) <profile.yaml> [--module P] [--policy P] [PKCS11]
+  lexcipherctl apply <profile.yaml> --policy <signed.bin> [--root DIR] [--module P] [PKCS11] [--no-smoke] [--allow-unsigned]
   lexcipherctl rollback [--root DIR]
   lexcipherctl status [--root DIR]
-  lexcipherctl guard (enable|disable|status) [--root DIR] [--lib P]   # legacy-API guard via /etc/ld.so.preload";
+  lexcipherctl guard (enable|disable|status) [--root DIR] [--lib P]   # legacy-API guard via /etc/ld.so.preload
+  PKCS11 = --pkcs11 [--pkcs11-module P] [--pkcs11-init-args S] [--pkcs11-pin-file P]        # token keys via lexcipher-pkcs11";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -140,6 +141,7 @@ fn generate(what: &str, path: &str, args: &[String]) -> Result<(), String> {
     let o = native::Opts {
         module: flag(args, "--module").unwrap_or(native::DEFAULT_MODULE),
         policy: flag(args, "--policy"),
+        pkcs11: pkcs11_opts(args),
     };
     let text = match what {
         "openssl-cnf" => native::openssl_cnf(&p, &o)?,
@@ -157,6 +159,17 @@ fn generate(what: &str, path: &str, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// `--pkcs11 [--pkcs11-module P] [--pkcs11-init-args S] [--pkcs11-pin-file P]`; the sub-flags imply `--pkcs11`.
+fn pkcs11_opts(args: &[String]) -> Option<native::Pkcs11<'_>> {
+    let k = native::Pkcs11 {
+        module_path: flag(args, "--pkcs11-module"),
+        init_args: flag(args, "--pkcs11-init-args"),
+        pin_file: flag(args, "--pkcs11-pin-file"),
+    };
+    let any = k.module_path.or(k.init_args).or(k.pin_file).is_some();
+    (any || args.iter().any(|a| a == "--pkcs11")).then_some(k)
+}
+
 fn apply_cmd(path: &str, args: &[String]) -> Result<(), String> {
     let p = load_profile(path)?;
     let policy = flag(args, "--policy").ok_or(USAGE)?;
@@ -167,6 +180,7 @@ fn apply_cmd(path: &str, args: &[String]) -> Result<(), String> {
         &apply::Opts {
             root: &root,
             module: flag(args, "--module").unwrap_or(native::DEFAULT_MODULE),
+            pkcs11: pkcs11_opts(args),
             smoke: !args.iter().any(|a| a == "--no-smoke"),
             allow_unsigned: args.iter().any(|a| a == "--allow-unsigned"),
         },

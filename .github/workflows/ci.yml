@@ -57,6 +57,28 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       # Core suite + every example policy through real `openssl` commands and a TLS handshake.
       - run: tests/all.sh
+  # Token keys policed by lexcipher-pkcs11 (tests/integration/hsm.sh): every token ×
+  # every suite is its own job, so a failure names the token and the area at once.
+  hsm:
+    name: hsm (${{ matrix.token }}, ${{ matrix.suite }})
+    runs-on: ubuntu-24.04
+    container: almalinux:10@sha256:ccf217024b3d5e268cc208d1edb384a1edee6359370cf6ea1ecbc42254e57375
+    strategy:
+      fail-fast: false
+      matrix:
+        token: [softhsm, kryoptic, nss]
+        suite: [keys, tls, system]
+    steps:
+      - run: dnf -y -q install epel-release
+      - run: >-
+          dnf -y -q install gcc openssl openssl-devel pkgconf-pkg-config git binutils procps-ng
+          diffutils findutils pkcs11-provider opensc
+          ${{ matrix.token == 'softhsm' && 'softhsm' || '' }}
+          ${{ matrix.token == 'kryoptic' && 'kryoptic' || '' }}
+          ${{ matrix.token == 'nss' && 'nss-softokn nss-tools' || '' }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - run: tests/integration/hsm.sh ${{ matrix.token }} ${{ matrix.suite }}
   containers:
     name: containers (${{ matrix.line }})
     runs-on: ubuntu-24.04
@@ -90,7 +112,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [lint-unit, release-artifact, integration, containers, k8s]
+    needs: [lint-unit, release-artifact, integration, hsm, containers, k8s]
     runs-on: ubuntu-24.04
     steps:
       - run: '[ "${{ contains(needs.*.result, ''failure'') || contains(needs.*.result, ''cancelled'') }}" = false ]'

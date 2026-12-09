@@ -174,6 +174,7 @@ fn enforce_chain(ctx: P) -> c_int {
             Verdict::Audit(v) => {
                 audit::event(
                     p,
+                    false,
                     "x509",
                     alg,
                     Decision::AuditPass,
@@ -184,6 +185,7 @@ fn enforce_chain(ctx: P) -> c_int {
             Verdict::Deny(v) => {
                 audit::event(
                     p,
+                    false,
                     "x509",
                     alg,
                     Decision::EnforceDeny,

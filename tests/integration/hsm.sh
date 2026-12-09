@@ -296,6 +296,16 @@ suite_edge() {
     if [ "$rawf" = 0 ]; then echo "lexcipher: $lexf of 24 failed, raw pkcs11: 0" > "$WORK/out"; report "" "parallel processes: lexcipher fails where raw pkcs11 does not"
     else echo "SKIP  parallel processes: $TOKEN fails under concurrency without lexcipher too (lexcipher $lexf, raw $rawf of 24)"; fi
   fi
+  # Denials are a security property: no concurrency excuse, none may ever succeed.
+  local okd=0 i
+  for i in 1 2 3 4 5 6 7 8; do openssl dgst -sha256 -sign "$W" -out "$WORK/d$i" "$WORK/msg" >/dev/null 2>&1 & done
+  for i in $(jobs -p); do wait $i && okd=$((okd+1)); done
+  report "$([ $okd = 0 ] && echo 1)" "8 parallel RSA-2048 token signatures: all denied ($okd succeeded)"
+  rm -f "$WORK"/d[1-8]
+  for i in 1 2 3 4; do openssl dgst -sha256 -sign "$W" -out "$WORK/d$i" "$WORK/msg" >/dev/null 2>&1 &
+                       openssl dgst -sha384 -sign "$EC" -out "$WORK/a$i" "$WORK/msg" >/dev/null 2>&1 & done
+  wait
+  report "$(for i in 1 2 3 4; do [ -s "$WORK/d$i" ] && exit; done; echo 1)" "mixed parallel allowed/denied: no RSA-2048 signature written"
   # Inputs.
   ok   "URI without type= picks the private key"                                 SIGN -sha384 -sign "${U}ec384"
   : > "$WORK/empty"
@@ -417,9 +427,15 @@ suite_platform() {
   for _ in $(seq 50); do [ -S "$WORK/audit.sock" ] && break; sleep 0.1; done
   LEXCIPHER_TEST_AUDIT_SOCKET="$WORK/audit.sock" openssl dgst -sha256 -sign "${U}rsa2048;type=private" -out "$WORK/sig" "$WORK/msg" >/dev/null 2>&1
   LEXCIPHER_TEST_AUDIT_SOCKET="$WORK/audit.sock" openssl dgst -sha224 -sign "${U}ec384;type=private" -out "$WORK/sig" "$WORK/msg" >/dev/null 2>&1
+  OPENSSL_CONF=/dev/null openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$WORK/soft2048.pem" 2>/dev/null
+  LEXCIPHER_TEST_AUDIT_SOCKET="$WORK/audit.sock" openssl dgst -sha256 -sign "$WORK/soft2048.pem" -out "$WORK/sig" "$WORK/msg" >/dev/null 2>&1
+  LEXCIPHER_TEST_AUDIT_SOCKET="$WORK/audit.sock" openssl dgst -sha384 -sign "${U}ec384;type=private" -out "$WORK/sig" "$WORK/msg" >/dev/null 2>&1
   sleep 1; kill $D; wait $D 2>/dev/null
   ok   "auditd: token-key denial arrives with prov=lexcipher-pkcs11" sh -c "grep '\"rule\":\"rsa.sign\"' '$WORK/auditd.out' | grep -q '\"prov\":\"lexcipher-pkcs11\"'"
   ok   "auditd: second token-key denial (ec.sign) arrives too"       sh -c "grep '\"rule\":\"ec.sign\"' '$WORK/auditd.out' | grep -q '\"prov\":\"lexcipher-pkcs11\"'"
+  ok   "auditd: software-key denial of the same rule carries no prov" sh -c "grep '\"rule\":\"rsa.sign\"' '$WORK/auditd.out' | grep -vq '\"prov\"'"
+  ok   "auditd: an allowed token-key signature adds no event (one ec.sign: the SHA-224 denial)" sh -c "[ \$(grep -c '\"rule\":\"ec.sign\"' '$WORK/auditd.out') = 1 ]"
+  ok   "auditd: every event is one valid JSON object per line"        sh -c "grep '\"decision\"' '$WORK/auditd.out' | python3 -c 'import sys,json; assert len([json.loads(l) for l in sys.stdin]) >= 5'"
   ok   "auditd: both loads report loaded"                            sh -c "[ \$(grep -c '\"decision\":\"loaded\"' '$WORK/auditd.out') -ge 2 ]"
   ok   "auditd: hash chain verifies"                                 "$TARGET/debug/lexcipher-auditd" verify "$WORK/audit.log"
 
@@ -450,24 +466,59 @@ suite_platform() {
   if [ ! -f /run/.containerenv ] && [ ! -f /.dockerenv ] || [ "$(id -u)" != 0 ] || [ ! -f /etc/pki/tls/openssl.d/pkcs11-provider.conf ]; then
     echo "SKIP  system apply: needs root in a disposable EL container with pkcs11-provider"; return
   fi
-  local SYS="env -u OPENSSL_CONF -u LEXCIPHER_TEST_POLICY_PATH"
-  ok   "before apply: the package activates raw pkcs11 (the bypass)" sh -c "$SYS openssl list -providers | grep -qx '  pkcs11'"
+  local SYS="env -u OPENSSL_CONF -u LEXCIPHER_TEST_POLICY_PATH" PKG=/etc/pki/tls/openssl.d/pkcs11-provider.conf
+  local DROP=/etc/pki/tls/openssl.d/zz-thirdparty-pkcs11.conf
+  # Raw pkcs11 is found by the name it reports, whatever its section is called.
+  rawon() { $SYS openssl list -providers 2>/dev/null | grep -q 'name: PKCS#11 Provider'; }
+  at()    { $SYS "$CTL" status 2>&1 | grep -Eq "^epoch: +$1\$"; }
+  put()   { $SYS "$CTL" apply "$WORK/$1.yaml" --policy "$WORK/$1.bin" \
+              --pkcs11-module "$P11MOD" ${INITARGS:+--pkcs11-init-args "$INITARGS"} --pkcs11-pin-file /etc/lexcipher/token.pin; }
+  epoch() { sed "s/^epoch: 1\$/epoch: $1/" "$WORK/profile.yaml" > "$WORK/e$1.yaml"
+            "$CTL" build "$WORK/e$1.yaml" --out "$WORK/e$1.bin" --sign-key "$ROOT/tests/keys/TEST-ONLY-policy-signing.pem" >/dev/null 2>&1; }
+  t11()   { deny KeyTooSmall "$1" $SYS openssl dgst -sha256 -sign "${U}rsa2048;type=private" -out "$WORK/sig" "$WORK/msg"; }
+  cp "$PKG" "$WORK/pkg.orig"
+  ok   "before apply: the package activates raw pkcs11 (the bypass)" rawon
   CARGO_TARGET_DIR="$TARGET/release-like" cargo build -q --manifest-path "$ROOT/Cargo.toml" -p lexcipher-provider || { fail=$((fail+1)); return; }
   install -m 0755 "$TARGET/release-like/debug/liblexcipher_provider.so" /usr/lib64/ossl-modules/lexcipher.so
   install -d -m 0755 /etc/lexcipher; install -m 0600 "$WORK/pin" /etc/lexcipher/token.pin
-  ok   "apply --pkcs11 on the real system"                $SYS "$CTL" apply "$WORK/profile.yaml" --policy "$WORK/policy.bin" \
-         --pkcs11-module "$P11MOD" ${INITARGS:+--pkcs11-init-args "$INITARGS"} --pkcs11-pin-file /etc/lexcipher/token.pin
-  ok   "after: raw pkcs11 is no longer active"            sh -c "! $SYS openssl list -providers | grep -qx '  pkcs11'"
+  epoch 1; epoch 2; epoch 3
+  ok   "apply --pkcs11 on the real system"                put e1
+  no   "after: raw pkcs11 is no longer active"            rawon
   ok   "after: lexcipher-pkcs11 is active"                sh -c "$SYS openssl list -providers | grep -q 'pkcs11 keys'"
+  ok   "after: the package file is taken over (activate = 0, no provider entry)" sh -c "grep -qx 'activate = 0' $PKG && ! grep -q '^pkcs11 = ' $PKG"
+  ok   "  … its original is kept as .prev"                cmp "$WORK/pkg.orig" "$PKG.prev"
   ok   "after: system openssl signs with the P-384 token key" $SYS openssl dgst -sha384 -sign "${U}ec384;type=private" -out "$WORK/sig" "$WORK/msg"
-  deny KeyTooSmall "after: system openssl refuses the RSA-2048 token key" $SYS openssl dgst -sha256 -sign "${U}rsa2048;type=private" -out "$WORK/sig" "$WORK/msg"
+  t11  "after: system openssl refuses the RSA-2048 token key"
   no   "after: openssl -provider pkcs11 does not bring the bypass back" $SYS openssl dgst -provider pkcs11 -sha256 -sign "${U}rsa2048;type=private" -out "$WORK/sig" "$WORK/msg"
-  sed 's/^epoch: 1$/epoch: 2/' "$WORK/profile.yaml" > "$WORK/e2.yaml"
-  "$CTL" build "$WORK/e2.yaml" --out "$WORK/e2.bin" --sign-key "$ROOT/tests/keys/TEST-ONLY-policy-signing.pem" >/dev/null 2>&1
-  ok   "apply epoch 2 --pkcs11"                           $SYS "$CTL" apply "$WORK/e2.yaml" --policy "$WORK/e2.bin" \
-         --pkcs11-module "$P11MOD" ${INITARGS:+--pkcs11-init-args "$INITARGS"} --pkcs11-pin-file /etc/lexcipher/token.pin
-  ok   "rollback to epoch 1"                              sh -c "$SYS '$CTL' rollback && $SYS '$CTL' status 2>&1 | grep -Eq '^epoch: +1$'"
-  ok   "  … raw pkcs11 still off, RSA-2048 token key still denied" sh -c "! $SYS openssl list -providers | grep -qx '  pkcs11' && ! $SYS openssl dgst -sha256 -sign '${U}rsa2048;type=private' -out '$WORK/sig' '$WORK/msg'"
+  # Drift: a package reinstall or an admin puts the original file back.
+  cp "$WORK/pkg.orig" "$PKG"
+  ok   "drift: the reverted package file re-activates raw pkcs11"  rawon
+  ok   "apply epoch 2 takes the package file over again"  put e2
+  no   "  … raw pkcs11 off"                               rawon
+  # Rollback swaps every file with its .prev; the package's .prev is now the original.
+  ok   "rollback to epoch 1"                              $SYS "$CTL" rollback
+  ok   "  … status reports epoch 1"                       at 1
+  no   "  … raw pkcs11 stays off (the package original is not put back)" rawon
+  ok   "  … the original is still kept as .prev"          cmp "$WORK/pkg.orig" "$PKG.prev"
+  t11  "  … RSA-2048 token key still denied"
+  ok   "second rollback swaps back to epoch 2"            $SYS "$CTL" rollback
+  ok   "  … status reports epoch 2"                       at 2
+  no   "  … raw pkcs11 still off"                         rawon
+  # A third-party drop-in activates raw pkcs11 under another section name.
+  printf '[provider_sect]\nrawp11 = rawp11_sect\n[rawp11_sect]\nmodule = %s\npkcs11-module-path = %s\nactivate = 1\n' "$P11PROV" "$P11MOD" > "$DROP"
+  ok   "third-party drop-in: raw pkcs11 active under another name" rawon
+  run put e3
+  report "$([ $? != 0 ] && grep -q 'raw pkcs11-provider is still active' "$WORK/out" && echo 1)" "apply epoch 3 fails its post-check because of it"
+  ok   "  … and rolled back: still epoch 2"               at 2
+  # The failed apply put the backups back: rollback returns to epoch 1, never to the
+  # rejected epoch 3, and with the drop-in still there it reports the bypass.
+  no   "rollback with the drop-in present reports the bypass" $SYS "$CTL" rollback
+  ok   "  … it returned to epoch 1, not to the rejected epoch 3" at 1
+  rm -f "$DROP"
+  ok   "without the drop-in: apply epoch 3"               put e3
+  ok   "  … status reports epoch 3"                       at 3
+  no   "  … raw pkcs11 off"                               rawon
+  t11  "  … RSA-2048 token key denied"
 }
 
 echo "== lexcipher-pkcs11 on $TOKEN, $(openssl version) =="

@@ -38,6 +38,9 @@ pub struct Pkcs11<'a> {
     /// Needed with the fips backend: `fips=yes` in `default_properties` otherwise hides
     /// every token operation (the keys become unreachable).
     pub assume_fips: bool,
+    /// `pkcs11-module-quirks` (space-separated pkcs11-provider quirk names, e.g. `no-deinit`
+    /// for SoftHSM builds that crash in `C_Finalize`).
+    pub quirks: Option<&'a str>,
 }
 
 /// Warning for a configuration whose token keys would be unreachable.
@@ -118,6 +121,9 @@ hsm = hsm:pkcs11
         if let Some(f) = k.pin_file {
             s += &format!("pkcs11-module-token-pin = file:{f}\n");
         }
+        if let Some(q) = k.quirks {
+            s += &format!("pkcs11-module-quirks = {q}\n");
+        }
         if k.assume_fips {
             s += "# The token is FIPS-validated (stated by the admin): its operations get fips=yes.\npkcs11-module-assume-fips = true\n";
         }
@@ -129,7 +135,22 @@ hsm = hsm:pkcs11
     s
 }
 
+/// Each pkcs11 value lands on one config line: a line break would inject configuration.
+pub fn check_pkcs11(o: &Opts) -> Result<(), String> {
+    let Some(k) = o.pkcs11 else { return Ok(()) };
+    for v in [k.module_path, k.init_args, k.pin_file, k.quirks]
+        .into_iter()
+        .flatten()
+    {
+        if v.contains(['\n', '\r']) {
+            return Err(format!("pkcs11 option value contains a line break: {v:?}"));
+        }
+    }
+    Ok(())
+}
+
 pub fn openssl_cnf(p: &Profile, o: &Opts) -> Result<String, String> {
+    check_pkcs11(o)?;
     let mut s = header(p);
     s += "openssl_conf = openssl_init\nconfig_diagnostics = 1\n\n[openssl_init]\nproviders = provider_sect\nalg_section = evp_properties\n";
     let optional = min_openssl_at_least(p, 3, 3);
@@ -498,6 +519,7 @@ mod tests {
             init_args: None,
             pin_file: Some("/etc/lexcipher/token.pin"),
             assume_fips: false,
+            quirks: None,
         };
         let s = openssl_cnf(&p, &opts(Some(k))).unwrap();
         assert!(s.contains("[provider_sect]\nlexcipher = lexcipher_sect\nlexcipher_guard = lexcipher_guard_sect\nlexcipher-pkcs11 = lexcipher_pkcs11_sect\n"), "{s}");
@@ -511,6 +533,33 @@ mod tests {
         );
         // Raw pkcs11 is never activated by the generated file.
         assert!(!s.lines().any(|l| l.starts_with("pkcs11 =")), "{s}");
+    }
+
+    #[test]
+    fn pkcs11_quirks_and_no_line_breaks() {
+        let p = crate::schema::parse(DEV).unwrap();
+        let k = Pkcs11 {
+            quirks: Some("no-deinit"),
+            ..Pkcs11::default()
+        };
+        let s = openssl_cnf(&p, &opts(Some(k))).unwrap();
+        assert!(s.contains("\npkcs11-module-quirks = no-deinit\n"), "{s}");
+        for bad in [
+            Pkcs11 {
+                quirks: Some("no-deinit\nactivate = 0"),
+                ..Pkcs11::default()
+            },
+            Pkcs11 {
+                init_args: Some("a\r\nb"),
+                ..Pkcs11::default()
+            },
+            Pkcs11 {
+                pin_file: Some("/p\n[x]"),
+                ..Pkcs11::default()
+            },
+        ] {
+            assert!(openssl_cnf(&p, &opts(Some(bad))).is_err());
+        }
     }
 
     #[test]

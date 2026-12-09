@@ -21,15 +21,24 @@ schema and the CLI may change in minor releases.
 - `LEXCIPHERCTL_OPENSSL_CONF`: lets `lexcipherctl build --sign-key 'pkcs11:…'` and
   `anchor` use a policy-signing key held in a token.
 - Audit events raised for token keys carry `"prov":"lexcipher-pkcs11"`.
+- [docs/pkcs11.md](docs/pkcs11.md): how token keys are policed, the options, Enterprise Linux
+  (package file takeover, rollback), limits and what the tests cover.
 - `tests/integration/hsm.sh` (SoftHSM, Kryoptic, NSS softokn × keys / TLS / system) and a
   9-job CI matrix.
 
+- `--pkcs11-quirks Q` (writes `pkcs11-module-quirks = Q`), e.g. `no-deinit` for SoftHSM
+  builds that crash when pkcs11-provider finalizes them (Debian 13). A line break in any
+  `--pkcs11-*` value is refused: each value becomes one configuration line.
 - `--pkcs11-assume-fips` (writes `pkcs11-module-assume-fips = true`): with the `fips`
   backend, `default_properties` carries `fips=yes`, which hides every token operation
   unless the admin states the token is FIPS-validated. `gen` warns when it is missing.
 - `hsm.sh edge` (3 more CI jobs): threads, fork, recycled and concurrent library
   contexts, sticky token sessions, empty / 8 MiB messages, section order, audit mode,
   table denies, default deny (`strict`), fips backend.
+
+- `hsm.sh rules` (ECDH curves, RSA decryption size, token keygen curve / exponent / max
+  size, EdDSA), `hsm.sh platform` (`apply --pkcs11` on a real EL system next to the
+  pkcs11-provider package, lexcipher-auditd, valgrind) and the token suites on Debian 13.
 
 ### Fixed
 

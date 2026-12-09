@@ -14,6 +14,6 @@ jobs:
       contents: read
       issues: write
       pull-requests: write
-    # BISBIS_APP_ID / BISBIS_PRIVATE_KEY (organization secrets). Only the gate and report
+    # BISBIS_CLIENT_ID / BISBIS_PRIVATE_KEY (repository secrets). Only the gate and report
     # jobs read them; the job that runs the pull request's code gets no secrets.
     secrets: inherit

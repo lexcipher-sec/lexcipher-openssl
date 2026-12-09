@@ -106,6 +106,13 @@ schema and the CLI may change in minor releases.
 - The EL drop-in now sets `activate = 0` in `[pkcs11_sect]`: the pkcs11-provider package
   activates raw pkcs11 by default, which let token keys bypass the policy.
 
+### Tests
+
+- HSM edge suite: the parallel-processes check keeps the error of a failing process and
+  shows it, and a failure in the first 24 processes is judged on 72 more with and without
+  lexcipher before it counts. One SoftHSM failure in 24 failed CI about once in eight runs
+  without showing why.
+
 ## [0.3.1] - 2026-12-09
 
 ### Added

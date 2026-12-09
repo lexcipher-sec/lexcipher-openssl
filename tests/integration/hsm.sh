@@ -288,18 +288,31 @@ suite_edge() {
   ok   "40 x new libctx + config + sign + free"                                  "$WORK/edge" ctxloop "$WORK/lex.cnf" "$EC" "$W" 40
   ok   "40 x libctx cycles with the module unloaded in between"                  env OPENSSL_CONF=/dev/null "$WORK/edge" ctxloop "$WORK/lex.cnf" "$EC" "$W" 40
   ok   "12 libctxs at once: usable or failed closed, never a bypass"             "$WORK/edge" ctxmany "$WORK/lex.cnf" "$EC" "$W" 12
-  # 3 rounds x 8 processes. A failure counts against lexcipher only if raw pkcs11 (no
+  # Rounds of 8 processes. A failure counts against lexcipher only if raw pkcs11 (no
   # lexcipher) never fails in the same conditions: some tokens (SoftHSM's file store) do
-  # not always serve concurrent processes.
-  par() { local n=0 r i; for r in 1 2 3; do for i in 1 2 3 4 5 6 7 8; do "$@" -out "$WORK/par$r$i" "$WORK/msg" >/dev/null 2>&1 & done
-          for i in $(jobs -p); do wait $i || n=$((n+1)); done; done; echo $n; }
+  # not always serve concurrent processes. One failure in 24 says little either way, so
+  # a failing first pass is judged on 72 more processes per side (9 rounds each).
+  # par <tag> <rounds> cmd…: prints how many processes failed; keeps the first error.
+  par() { local tag=$1 rounds=$2 n=0 r i; shift 2; : > "$WORK/par-$tag.err"
+          for r in $(seq "$rounds"); do
+            local -a pid=()
+            for i in 1 2 3 4 5 6 7 8; do "$@" -out "$WORK/par$r$i" "$WORK/msg" >/dev/null 2>"$WORK/par$r$i.err" & pid[i]=$!; done
+            for i in 1 2 3 4 5 6 7 8; do wait "${pid[i]}" || { n=$((n+1))
+              [ -s "$WORK/par-$tag.err" ] || cp "$WORK/par$r$i.err" "$WORK/par-$tag.err"; }; done
+          done; echo $n; }
   local lexf rawf
-  lexf=$(par openssl dgst -sha384 -sign "$EC")
+  lexf=$(par lex 3 openssl dgst -sha384 -sign "$EC")
   if [ "$lexf" = 0 ]; then report 1 "24 processes in 3 parallel rounds sign through lexcipher-pkcs11"
   else
-    rawf=$(par env OPENSSL_CONF="$WORK/raw.cnf" openssl dgst -sha384 -sign "$EC")
-    if [ "$rawf" = 0 ]; then echo "lexcipher: $lexf of 24 failed, raw pkcs11: 0" > "$WORK/out"; report "" "parallel processes: lexcipher fails where raw pkcs11 does not"
-    else echo "SKIP  parallel processes: $TOKEN fails under concurrency without lexcipher too (lexcipher $lexf, raw $rawf of 24)"; fi
+    lexf=$(par lex2 9 openssl dgst -sha384 -sign "$EC")
+    rawf=$(par raw 9 env OPENSSL_CONF="$WORK/raw.cnf" openssl dgst -sha384 -sign "$EC")
+    if [ "$lexf" = 0 ] || [ "$rawf" != 0 ]; then
+      echo "SKIP  parallel processes: occasional token failures (lexcipher $lexf, raw pkcs11 $rawf of 72)"
+      sed 's/^/      /' "$WORK/par-lex.err" "$WORK/par-raw.err" | grep -v '^      lexcipher-audit' | head -6
+    else
+      { echo "lexcipher: $lexf of 72 failed, raw pkcs11: 0"; cat "$WORK/par-lex2.err"; } > "$WORK/out"
+      report "" "parallel processes: lexcipher fails where raw pkcs11 does not"
+    fi
   fi
   # Denials are a security property: no concurrency excuse, none may ever succeed.
   local okd=0 i

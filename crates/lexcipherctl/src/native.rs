@@ -196,6 +196,18 @@ fn libssl_section(t: &Tls, optional: bool) -> Result<String, String> {
 /// Section that pkcs11-provider's EL package activates (`/etc/pki/tls/openssl.d/pkcs11-provider.conf`).
 pub const EL_PKCS11_SECTION: &str = "pkcs11_sect";
 
+/// What `apply` writes over the pkcs11-provider package's `openssl.d` file on EL. No
+/// `[provider_sect]` entry: raw pkcs11 is not loaded at all.
+pub const EL_PKCS11_PKG_CONF: &str =
+    "# Managed by lexcipherctl in place of the pkcs11-provider package's file, which
+# activates raw pkcs11 for every OpenSSL program. Raw pkcs11 runs token-key operations with
+# no policy; token keys are served by lexcipher-pkcs11 (`lexcipherctl apply --pkcs11`).
+# The original is kept next to this file as pkcs11-provider.conf.prev.
+[pkcs11_sect]
+activate = 0
+pkcs11-module-block-operations = digest
+";
+
 pub fn el_dropin(p: &Profile, o: &Opts) -> String {
     let mut s = header(p);
     s += &format!(

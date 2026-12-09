@@ -1,7 +1,7 @@
 //! Rule evaluation. Pure functions over an authenticated `Payload`; no I/O.
 
 use crate::layout::Payload;
-use crate::model::{AlgMode, EcOp, RsaOp, RuleMode};
+use crate::model::{AlgMode, DhOp, EcOp, RsaOp, RuleMode};
 use crate::registry::AlgClass;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,6 +160,22 @@ impl Payload {
             _ => None,
         });
         Verdict::from_violation(mode, v)
+    }
+
+    /// DH rule: `bits` is the size of the prime `p` (0 = unknown, below any `min_bits`).
+    pub fn eval_dh(&self, op: DhOp, bits: u32) -> Verdict {
+        let r = &self.dh[op as usize];
+        let mode = RuleMode::from_u8(r.mode).unwrap_or(RuleMode::Enforce);
+        let min_bits = u32::from(r.min_bits.get());
+        let max_bits = u32::from(r.max_bits.get());
+        let viol = if bits < min_bits {
+            v(ViolationKind::KeyTooSmall, bits.into(), min_bits.into())
+        } else if max_bits != 0 && bits > max_bits {
+            v(ViolationKind::KeyTooLarge, bits.into(), max_bits.into())
+        } else {
+            None
+        };
+        Verdict::from_violation(mode, viol)
     }
 
     /// EC rule: the key's curve must be in the rule's set, and (when `digests` is non-empty

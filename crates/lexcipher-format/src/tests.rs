@@ -263,7 +263,7 @@ fn rsa_rules() {
 fn golden_header_bytes() {
     let (buf, _) = encode(&sample(), SigAlg::None, b"");
     assert_eq!(&buf[0..4], b"LXCP");
-    assert_eq!(&buf[4..6], &[3, 0]); // format_version LE
+    assert_eq!(&buf[4..6], &[4, 0]); // format_version LE
     assert_eq!(&buf[6..8], &[96, 0]); // header_len
     assert_eq!(&buf[8..12], &1600u32.to_le_bytes());
     assert_eq!(&buf[16..24], &7u64.to_le_bytes()); // epoch
@@ -272,6 +272,78 @@ fn golden_header_bytes() {
     assert_eq!(buf[112], (AlgMode::Deny as u8) << 2);
     assert_eq!(&buf[816..818], &3072u16.to_le_bytes()); // rsa[keygen].min_bits (96+16+704)
     assert_eq!(&buf[1600..1602], &0u16.to_le_bytes()); // trailer sig_alg = None
+    // dh[keygen] at 1536 (after x509), dh[keyexch] at 1552, reserved 1568..1600.
+    let (dh, _) = encode(
+        &sample().dh(DhOp::Keygen, 3072, 8192, RuleMode::Enforce).dh(
+            DhOp::KeyExch,
+            2048,
+            0,
+            RuleMode::Audit,
+        ),
+        SigAlg::None,
+        b"",
+    );
+    assert_eq!(
+        &dh[1536..1541],
+        &[0x00, 0x0c, 0x00, 0x20, RuleMode::Enforce as u8]
+    );
+    assert_eq!(
+        &dh[1552..1557],
+        &[0x00, 0x08, 0x00, 0x00, RuleMode::Audit as u8]
+    );
+    assert!(dh[1568..1600].iter().all(|b| *b == 0));
+}
+
+#[test]
+fn dh_rule() {
+    let b = sample().dh(DhOp::Keygen, 3072, 8192, RuleMode::Enforce).dh(
+        DhOp::KeyExch,
+        2048,
+        0,
+        RuleMode::Audit,
+    );
+    let p = b.payload();
+    let too_small = |v: Verdict, bits: u64, min: u64| {
+        matches!(v, Verdict::Deny(x) | Verdict::Audit(x)
+            if x.kind == ViolationKind::KeyTooSmall && x.observed == bits && x.required == min)
+    };
+    assert!(too_small(p.eval_dh(DhOp::Keygen, 2048), 2048, 3072));
+    assert!(matches!(p.eval_dh(DhOp::Keygen, 2048), Verdict::Deny(_)));
+    assert_eq!(p.eval_dh(DhOp::Keygen, 3072), Verdict::Allow);
+    assert_eq!(p.eval_dh(DhOp::Keygen, 8192), Verdict::Allow);
+    assert!(matches!(p.eval_dh(DhOp::Keygen, 8193),
+        Verdict::Deny(v) if v.kind == ViolationKind::KeyTooLarge && v.required == 8192));
+    // Unknown size (0) is below any minimum.
+    assert!(too_small(p.eval_dh(DhOp::Keygen, 0), 0, 3072));
+    // keyexch: audit mode, no upper bound.
+    assert!(matches!(p.eval_dh(DhOp::KeyExch, 1024), Verdict::Audit(_)));
+    assert_eq!(p.eval_dh(DhOp::KeyExch, 16384), Verdict::Allow);
+    // An unset rule (mode Off) never fires.
+    let off = sample();
+    assert_eq!(off.payload().eval_dh(DhOp::Keygen, 512), Verdict::Allow);
+    assert_eq!(off.payload().eval_dh(DhOp::KeyExch, 512), Verdict::Allow);
+}
+
+#[test]
+fn dh_bad_mode_and_reserved_rejected() {
+    let check = |p: &Payload| {
+        let mut buf = [0u8; MAX_FILE_LEN];
+        let n = builder::encode(p, SigAlg::None, b"", &mut buf).unwrap();
+        parse::parse_unverified(&buf[..n])
+            .unwrap()
+            .verify(&AcceptAll, &cx(ALL))
+            .map(|_| ())
+    };
+    let good = *sample()
+        .dh(DhOp::KeyExch, 2048, 0, RuleMode::Enforce)
+        .payload();
+    assert_eq!(check(&good), Ok(()));
+    let mut bad = good;
+    bad.dh[1].mode = 7;
+    assert_eq!(check(&bad), Err(Error::BadEnum("dh.mode")));
+    let mut bad = good;
+    bad.dh[0].reserved[3] = 1;
+    assert_eq!(check(&bad), Err(Error::ReservedNotZero));
 }
 
 #[test]
@@ -453,11 +525,11 @@ fn v2_rejected_at_runtime_but_readable_for_migration() {
     use zerocopy::IntoBytes;
     use zerocopy::little_endian::{U16, U32};
 
-    // Build a valid v2 binary (96-byte header identical to v3, 1408-byte payload + 8-byte trailer + 4-byte sig).
+    // Build a valid v2 binary (96-byte header identical to v4, 1408-byte payload + 8-byte trailer + 4-byte sig).
     const V2_LEN: usize = PAYLOAD_LEN_V2 as usize + TRAILER_HEADER_LEN + 4;
-    let (v3, _) = encode(&sample(), SigAlg::EcdsaP384Sha384, b"good");
+    let (v4, _) = encode(&sample(), SigAlg::EcdsaP384Sha384, b"good");
     let mut v2 = [0u8; V2_LEN];
-    v2[..HEADER_LEN as usize].copy_from_slice(&v3[..HEADER_LEN as usize]);
+    v2[..HEADER_LEN as usize].copy_from_slice(&v4[..HEADER_LEN as usize]);
     v2[4..6].copy_from_slice(&FORMAT_VERSION_V2.to_le_bytes());
     v2[8..12].copy_from_slice(&PAYLOAD_LEN_V2.to_le_bytes());
     let trailer = SigTrailerHeader {
@@ -469,7 +541,7 @@ fn v2_rejected_at_runtime_but_readable_for_migration() {
     v2[pl..pl + TRAILER_HEADER_LEN].copy_from_slice(trailer.as_bytes());
     v2[pl + TRAILER_HEADER_LEN..].copy_from_slice(b"good");
 
-    // Runtime parser fails closed on v2 (too short for v3, or UnsupportedVersion when padded).
+    // Runtime parser fails closed on v2 (too short for v4, or UnsupportedVersion when padded).
     assert_eq!(parse::parse_unverified(&v2).err(), Some(Error::TooShort));
     let mut padded = [0u8; MIN_FILE_LEN];
     padded[..V2_LEN].copy_from_slice(&v2);
@@ -478,7 +550,7 @@ fn v2_rejected_at_runtime_but_readable_for_migration() {
         Some(Error::UnsupportedVersion(2))
     );
 
-    // Header parser supports both v2 (for lexcipherctl apply/status upgrades) and v3.
+    // Header parser supports v2 (for lexcipherctl apply/status upgrades).
     let h2 = parse::parse_header(&v2).expect("v2 header readable");
     assert_eq!(h2.header.format_version.get(), 2);
     assert_eq!(h2.profile_id(), "test-profile");
@@ -498,9 +570,34 @@ fn v2_rejected_at_runtime_but_readable_for_migration() {
         Some(Error::UnsupportedVersion(1))
     );
 
-    // v3 also succeeds in parse_header.
-    let (v3_buf, v3_len) = encode(&sample(), SigAlg::EcdsaP384Sha384, b"good");
-    let h3 = parse::parse_header(&v3_buf[..v3_len]).expect("v3 header readable");
+    // v4 succeeds in parse_header.
+    let (v4_buf, v4_len) = encode(&sample(), SigAlg::EcdsaP384Sha384, b"good");
+    let h4 = parse::parse_header(&v4_buf[..v4_len]).expect("v4 header readable");
+    assert_eq!(h4.header.format_version.get(), 4);
+    assert_eq!(h4.header.epoch.get(), 7);
+}
+
+/// v3 has the v4 length (the `dh` bytes were reserved). The runtime must refuse it rather
+/// than read it as a v4 policy with no DH rule; `lexcipherctl` still reads its header.
+#[test]
+fn v3_rejected_at_runtime_but_readable_for_migration() {
+    let (mut v3, n) = encode(&sample(), SigAlg::EcdsaP384Sha384, b"good");
+    v3[4..6].copy_from_slice(&FORMAT_VERSION_V3.to_le_bytes());
+    assert_eq!(
+        parse::parse_unverified(&v3[..n]).err(),
+        Some(Error::UnsupportedVersion(3))
+    );
+    let h3 = parse::parse_header(&v3[..n]).expect("v3 header readable");
     assert_eq!(h3.header.format_version.get(), 3);
     assert_eq!(h3.header.epoch.get(), 7);
+    // A version after this one is refused by both.
+    v3[4..6].copy_from_slice(&5u16.to_le_bytes());
+    assert_eq!(
+        parse::parse_header(&v3[..n]).err(),
+        Some(Error::UnsupportedVersion(5))
+    );
+    assert_eq!(
+        parse::parse_unverified(&v3[..n]).err(),
+        Some(Error::UnsupportedVersion(5))
+    );
 }

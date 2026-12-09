@@ -132,6 +132,7 @@ pub(crate) fn key_inspectors(inner_prov: *mut OSSL_PROVIDER) -> ops::KeyInspecto
                     match which {
                         Some("RSA") => k.rsa = Some(f),
                         Some("EC") => k.ec = Some(f),
+                        Some("DH") => k.dh = Some(f),
                         _ => {}
                     }
                 }

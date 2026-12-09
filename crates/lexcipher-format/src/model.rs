@@ -116,6 +116,14 @@ pub enum EcOp {
     KeyExch = 3,
 }
 
+/// Index into `Payload::dh`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub enum DhOp {
+    Keygen = 0,
+    KeyExch = 1,
+}
+
 pub mod padding {
     pub const PSS: u8 = 1 << 0;
     pub const PKCS1: u8 = 1 << 1;

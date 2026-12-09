@@ -1,4 +1,4 @@
-//! Byte layout of `policy.bin` v3.
+//! Byte layout of `policy.bin` v4.
 //!
 //! Every multi-byte integer is a `zerocopy::little_endian` type, so every struct has
 //! alignment 1: no `#[repr(packed)]`, no unaligned references.
@@ -7,7 +7,10 @@ use zerocopy::little_endian::{I64, U16, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 pub const MAGIC: [u8; 4] = *b"LXCP";
-pub const FORMAT_VERSION: u16 = 3;
+pub const FORMAT_VERSION: u16 = 4;
+/// v3: same length as v4, without `dh` (those bytes were reserved). Kept so `lexcipherctl`
+/// can read the epoch of an installed v3 policy when upgrading.
+pub const FORMAT_VERSION_V3: u16 = 3;
 pub const FORMAT_VERSION_V2: u16 = 2;
 pub const HEADER_LEN: u16 = 96;
 pub const PAYLOAD_LEN: u32 = 1600;
@@ -115,6 +118,17 @@ pub struct EcRule {
     pub digests: AlgSet,
 }
 
+/// Finite-field DH key size (`dh.keygen`, `dh.keyexch`). The size is the bit length of
+/// the prime `p`. `max_bits = 0` = no upper bound.
+#[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned, Clone, Copy, Debug)]
+#[repr(C)]
+pub struct DhRule {
+    pub min_bits: U16,
+    pub max_bits: U16,
+    pub mode: u8,
+    pub reserved: [u8; 11],
+}
+
 #[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned, Clone, Copy, Debug)]
 #[repr(C)]
 pub struct Pbkdf2Rule {
@@ -184,7 +198,9 @@ pub struct Payload {
     pub audit: AuditConfig,
     pub tls: TlsRule,
     pub x509: X509Rule,
-    pub reserved: [u8; 64],
+    /// v4. Indexed by `DhOp`.
+    pub dh: [DhRule; 2],
+    pub reserved: [u8; 32],
 }
 
 #[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned, Clone, Copy, Debug)]
@@ -207,6 +223,7 @@ const _: () = {
     assert!(size_of::<ModeTable>() == 64);
     assert!(size_of::<TlsRule>() == 80);
     assert!(size_of::<X509Rule>() == 48);
+    assert!(size_of::<DhRule>() == 16);
     assert!(size_of::<Payload>() == PAYLOAD_LEN as usize);
     assert!(size_of::<SigTrailerHeader>() == TRAILER_HEADER_LEN);
     assert!(align_of::<Payload>() == 1);
@@ -228,6 +245,7 @@ impl Payload {
             && z(&self.class_defaults[crate::registry::OP_CLASSES..])
             && z(&self.tls.reserved)
             && z(&self.x509.reserved)
+            && self.dh.iter().all(|r| z(&r.reserved))
             && z(&self.reserved)
     }
 

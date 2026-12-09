@@ -1,4 +1,4 @@
-//! T2: RSA / RSA-PSS / EC key-generation gate.
+//! T2: RSA / RSA-PSS / EC / DH / DHX key-generation gate.
 //!
 //! Only the gen-context functions are wrapped. Keydata stays the backend's object, so
 //! import/export/match/dup/free etc. are the backend's own pointers.
@@ -11,7 +11,7 @@ use crate::{Reason, audit, dispatch_fn, errors, ffi_guard, state};
 use core::ffi::{c_int, c_void};
 use lexcipher_format::eval::{EcFacts, RsaFacts};
 use lexcipher_format::registry::{self, AlgClass};
-use lexcipher_format::{EcOp, RsaOp, Verdict};
+use lexcipher_format::{DhOp, EcOp, RsaOp, Verdict};
 use lexcipher_ossl_sys::*;
 use std::sync::{Mutex, OnceLock};
 
@@ -22,12 +22,15 @@ type GenSettableFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *const OS
 type GenGetParamsFn = unsafe extern "C" fn(*mut c_void, *mut OSSL_PARAM) -> c_int;
 type GenFn = unsafe extern "C" fn(*mut c_void, OSSL_CALLBACK, *mut c_void) -> *mut c_void;
 type GenCleanupFn = unsafe extern "C" fn(*mut c_void);
+type KeyFreeFn = unsafe extern "C" fn(*mut c_void);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RsaKind {
     Rsa,
     RsaPss,
     Ec,
+    Dh,
+    Dhx,
 }
 
 impl RsaKind {
@@ -37,6 +40,8 @@ impl RsaKind {
             "RSA" => Some(Self::Rsa),
             "RSA-PSS" => Some(Self::RsaPss),
             "EC" => Some(Self::Ec),
+            "DH" => Some(Self::Dh),
+            "DHX" => Some(Self::Dhx),
             _ => None,
         }
     }
@@ -45,6 +50,8 @@ impl RsaKind {
             Self::Rsa => "RSA",
             Self::RsaPss => "RSA-PSS",
             Self::Ec => "EC",
+            Self::Dh => "DH",
+            Self::Dhx => "DHX",
         }
     }
 }
@@ -63,11 +70,14 @@ struct GenSlot {
     gettable: Option<GenSettableFn>,
     gen_: GenFn,
     cleanup: Option<GenCleanupFn>,
-    /// The keymgmt's own `get_params` (reads the curve of an EC template key).
+    /// The keymgmt's own `get_params` (reads the curve of an EC template key, the size of
+    /// a generated DH key).
     key_get_params: Option<crate::ops::GetParams>,
+    /// The keymgmt's own `free` (drops a DH key generated against the policy).
+    key_free: Option<KeyFreeFn>,
 }
 
-const MAX_SLOTS: usize = 8;
+const MAX_SLOTS: usize = 12;
 static SLOTS: [OnceLock<GenSlot>; MAX_SLOTS] = [const { OnceLock::new() }; MAX_SLOTS];
 static ALLOC: Mutex<usize> = Mutex::new(0);
 
@@ -247,60 +257,98 @@ unsafe extern "C" fn gen_gen(
         // SAFETY: genctx is ours.
         let w = unsafe { wrap_ref(genctx) };
         let s = slot(w.slot);
-        let facts = RsaFacts {
-            bits: w.bits.unwrap_or(OPENSSL_DEFAULT_RSA_BITS),
-            e: w.e,
-            padding: None,
-            digest_idx: None,
-        };
-        let curve = w
-            .group
-            .as_deref()
-            .and_then(|g| registry::lookup(AlgClass::Curve, g))
-            .map(|c| c.idx);
-        let ec_facts = EcFacts {
-            curve_idx: curve,
-            digest_idx: None,
-        };
-        let (rule, is_ec) = match s.kind {
-            RsaKind::Ec => ("ec.keygen", true),
-            _ => ("rsa.keygen", false),
-        };
-        let verdict = state::with_state(w.provctx, |st| {
-            let v = if is_ec {
-                st.policy.eval_ec(EcOp::Keygen, &ec_facts)
-            } else {
-                st.policy.eval_rsa(RsaOp::Keygen, &facts)
-            };
-            audit::verdict(&st.policy, st.hsm, "keygen", s.kind.name(), rule, &v);
-            (v, st.policy.profile_id().to_owned())
-        });
-        match verdict {
-            // Unknown provctx should be impossible; fail closed.
-            None => {
-                errors::raise(
-                    Reason::OperationFail,
-                    "lexcipher: no policy state for this provider context",
-                );
-                core::ptr::null_mut()
+        match s.kind {
+            RsaKind::Dh | RsaKind::Dhx => return dh_gen(w, s, cb, cbarg),
+            RsaKind::Ec => {
+                let curve = w
+                    .group
+                    .as_deref()
+                    .and_then(|g| registry::lookup(AlgClass::Curve, g))
+                    .map(|c| c.idx);
+                let facts = EcFacts {
+                    curve_idx: curve,
+                    digest_idx: None,
+                };
+                if !allowed(w, s, "ec.keygen", |p| p.eval_ec(EcOp::Keygen, &facts)) {
+                    return core::ptr::null_mut();
+                }
             }
-            Some((Verdict::Deny(v), profile)) => {
-                errors::raise(
-                    Reason::OperationFail,
-                    &format!(
-                        "lexcipher: {} keygen denied: {:?} (observed {}, required {}) [rule {rule}, profile {profile}]",
-                        s.kind.name(),
-                        v.kind,
-                        v.observed,
-                        v.required
-                    ),
-                );
-                core::ptr::null_mut()
+            RsaKind::Rsa | RsaKind::RsaPss => {
+                let facts = RsaFacts {
+                    bits: w.bits.unwrap_or(OPENSSL_DEFAULT_RSA_BITS),
+                    e: w.e,
+                    padding: None,
+                    digest_idx: None,
+                };
+                if !allowed(w, s, "rsa.keygen", |p| p.eval_rsa(RsaOp::Keygen, &facts)) {
+                    return core::ptr::null_mut();
+                }
             }
-            // SAFETY: forward to the backend with its own genctx.
-            Some(_) => unsafe { (s.gen_)(w.inner, cb, cbarg) },
         }
+        // SAFETY: forward to the backend with its own genctx.
+        unsafe { (s.gen_)(w.inner, cb, cbarg) }
     })
+}
+
+/// DH / DHX: the prime comes from a named group, a template key, explicit parameters or
+/// is generated here (`pbits`), so the size is only certain once the backend is done.
+/// Generate, read the size of `p`, and drop the key if the policy refuses it.
+fn dh_gen(w: &GenWrap, s: &GenSlot, cb: OSSL_CALLBACK, cbarg: *mut c_void) -> *mut c_void {
+    // SAFETY: forward to the backend with its own genctx.
+    let key = unsafe { (s.gen_)(w.inner, cb, cbarg) };
+    if key.is_null() {
+        return key;
+    }
+    let bits = s
+        .key_get_params
+        .and_then(|g| crate::ops::query_int(g, key, OSSL_PKEY_PARAM_BITS))
+        .map_or(0, |b| b.max(0) as u32);
+    if allowed(w, s, "dh.keygen", |p| p.eval_dh(DhOp::Keygen, bits)) {
+        return key;
+    }
+    if let Some(free) = s.key_free {
+        // SAFETY: the backend's own free on the keydata it just returned to us.
+        unsafe { free(key) };
+    }
+    core::ptr::null_mut()
+}
+
+/// Evaluate a keygen rule, emit its audit event, and raise the error of a denial.
+fn allowed(
+    w: &GenWrap,
+    s: &GenSlot,
+    rule: &str,
+    eval: impl FnOnce(&lexcipher_format::Payload) -> Verdict,
+) -> bool {
+    let verdict = state::with_state(w.provctx, |st| {
+        let v = eval(&st.policy);
+        audit::verdict(&st.policy, st.hsm, "keygen", s.kind.name(), rule, &v);
+        (v, st.policy.profile_id().to_owned())
+    });
+    match verdict {
+        // Unknown provctx should be impossible; fail closed.
+        None => {
+            errors::raise(
+                Reason::OperationFail,
+                "lexcipher: no policy state for this provider context",
+            );
+            false
+        }
+        Some((Verdict::Deny(v), profile)) => {
+            errors::raise(
+                Reason::OperationFail,
+                &format!(
+                    "lexcipher: {} keygen denied: {:?} (observed {}, required {}) [rule {rule}, profile {profile}]",
+                    s.kind.name(),
+                    v.kind,
+                    v.observed,
+                    v.required
+                ),
+            );
+            false
+        }
+        Some(_) => true,
+    }
 }
 
 unsafe extern "C" fn gen_cleanup(genctx: *mut c_void) {
@@ -328,6 +376,10 @@ macro_rules! per_slot {
             $f::<5>,
             $f::<6>,
             $f::<7>,
+            $f::<8>,
+            $f::<9>,
+            $f::<10>,
+            $f::<11>,
         ]
     };
 }
@@ -356,6 +408,7 @@ fn slot_for(inner: *const OSSL_DISPATCH, kind: RsaKind) -> Result<usize, String>
         gen_: none_gen,
         cleanup: None,
         key_get_params: None,
+        key_free: None,
     };
     let (mut have_init, mut have_gen) = (false, false);
     let mut d = inner;
@@ -385,11 +438,20 @@ fn slot_for(inner: *const OSSL_DISPATCH, kind: RsaKind) -> Result<usize, String>
                     }
                     x if x == OSSL_FUNC_KEYMGMT_GEN_CLEANUP => s.cleanup = Some(t(f)),
                     x if x == OSSL_FUNC_KEYMGMT_GET_PARAMS => s.key_get_params = Some(t(f)),
+                    x if x == OSSL_FUNC_KEYMGMT_FREE => s.key_free = Some(t(f)),
                     _ => {}
                 }
             }
             d = d.add(1);
         }
+    }
+    if matches!(kind, RsaKind::Dh | RsaKind::Dhx)
+        && (s.key_get_params.is_none() || s.key_free.is_none())
+    {
+        return Err(format!(
+            "backend {} keymgmt has no get_params/free to check generated keys",
+            kind.name()
+        ));
     }
     if !(have_init && have_gen) {
         return Err(format!(

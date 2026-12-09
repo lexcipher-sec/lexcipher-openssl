@@ -82,7 +82,8 @@ mk() { # mk <label> <genpkey args…>: key pair created on the token by raw pkcs
   OPENSSL_CONF="$WORK/raw.cnf" openssl genpkey -propquery provider=pkcs11 "$@" \
     -pkeyopt "pkcs11_uri:${U}$l" -out /dev/null >/dev/null 2>&1
   OPENSSL_CONF="$WORK/raw.cnf" openssl pkey -pubin -in "${U}$l;type=public" -out "$WORK/$l.pub" 2>/dev/null \
-    || { echo "FAIL  cannot create token key $l"; exit 1; }
+    || { echo "FAIL  cannot create token key $l"; OPENSSL_CONF="$WORK/raw.cnf" openssl genpkey -propquery provider=pkcs11 "$@" \
+           -pkeyopt "pkcs11_uri:${U}$l" -out /dev/null 2>&1 | sed 's/^/      /' | head -6; exit 1; }
 }
 mk ec384   -algorithm EC  -pkeyopt ec_paramgen_curve:P-384
 mk ec256   -algorithm EC  -pkeyopt ec_paramgen_curve:P-256
@@ -282,7 +283,19 @@ suite_edge() {
   ok   "40 x new libctx + config + sign + free"                                  "$WORK/edge" ctxloop "$WORK/lex.cnf" "$EC" "$W" 40
   ok   "40 x libctx cycles with the module unloaded in between"                  env OPENSSL_CONF=/dev/null "$WORK/edge" ctxloop "$WORK/lex.cnf" "$EC" "$W" 40
   ok   "12 libctxs at once: usable or failed closed, never a bypass"             "$WORK/edge" ctxmany "$WORK/lex.cnf" "$EC" "$W" 12
-  ok   "8 processes signing in parallel" sh -c "for i in 1 2 3 4 5 6 7 8; do openssl dgst -sha384 -sign '$EC' -out '$WORK/par\$i' '$WORK/msg' & done; f=0; for j in \$(jobs -p); do wait \$j || f=1; done; exit \$f"
+  # 3 rounds x 8 processes. A failure counts against lexcipher only if raw pkcs11 (no
+  # lexcipher) never fails in the same conditions: some tokens (SoftHSM's file store) do
+  # not always serve concurrent processes.
+  par() { local n=0 r i; for r in 1 2 3; do for i in 1 2 3 4 5 6 7 8; do "$@" -out "$WORK/par$r$i" "$WORK/msg" >/dev/null 2>&1 & done
+          for i in $(jobs -p); do wait $i || n=$((n+1)); done; done; echo $n; }
+  local lexf rawf
+  lexf=$(par openssl dgst -sha384 -sign "$EC")
+  if [ "$lexf" = 0 ]; then report 1 "24 processes in 3 parallel rounds sign through lexcipher-pkcs11"
+  else
+    rawf=$(par env OPENSSL_CONF="$WORK/raw.cnf" openssl dgst -sha384 -sign "$EC")
+    if [ "$rawf" = 0 ]; then echo "lexcipher: $lexf of 24 failed, raw pkcs11: 0" > "$WORK/out"; report "" "parallel processes: lexcipher fails where raw pkcs11 does not"
+    else echo "SKIP  parallel processes: $TOKEN fails under concurrency without lexcipher too (lexcipher $lexf, raw $rawf of 24)"; fi
+  fi
   # Inputs.
   ok   "URI without type= picks the private key"                                 SIGN -sha384 -sign "${U}ec384"
   : > "$WORK/empty"
@@ -405,8 +418,8 @@ suite_platform() {
   LEXCIPHER_TEST_AUDIT_SOCKET="$WORK/audit.sock" openssl dgst -sha256 -sign "${U}rsa2048;type=private" -out "$WORK/sig" "$WORK/msg" >/dev/null 2>&1
   LEXCIPHER_TEST_AUDIT_SOCKET="$WORK/audit.sock" openssl dgst -sha224 -sign "${U}ec384;type=private" -out "$WORK/sig" "$WORK/msg" >/dev/null 2>&1
   sleep 1; kill $D; wait $D 2>/dev/null
-  ok   "auditd: token-key denial arrives with prov=lexcipher-pkcs11" grep -q '"rule":"rsa.sign".*"prov":"lexcipher-pkcs11"' "$WORK/auditd.out"
-  ok   "auditd: second token-key denial (ec.sign) arrives too"       grep -q '"rule":"ec.sign".*"prov":"lexcipher-pkcs11"' "$WORK/auditd.out"
+  ok   "auditd: token-key denial arrives with prov=lexcipher-pkcs11" sh -c "grep '\"rule\":\"rsa.sign\"' '$WORK/auditd.out' | grep -q '\"prov\":\"lexcipher-pkcs11\"'"
+  ok   "auditd: second token-key denial (ec.sign) arrives too"       sh -c "grep '\"rule\":\"ec.sign\"' '$WORK/auditd.out' | grep -q '\"prov\":\"lexcipher-pkcs11\"'"
   ok   "auditd: both loads report loaded"                            sh -c "[ \$(grep -c '\"decision\":\"loaded\"' '$WORK/auditd.out') -ge 2 ]"
   ok   "auditd: hash chain verifies"                                 "$TARGET/debug/lexcipher-auditd" verify "$WORK/audit.log"
 
@@ -449,7 +462,12 @@ suite_platform() {
   ok   "after: system openssl signs with the P-384 token key" $SYS openssl dgst -sha384 -sign "${U}ec384;type=private" -out "$WORK/sig" "$WORK/msg"
   deny KeyTooSmall "after: system openssl refuses the RSA-2048 token key" $SYS openssl dgst -sha256 -sign "${U}rsa2048;type=private" -out "$WORK/sig" "$WORK/msg"
   no   "after: openssl -provider pkcs11 does not bring the bypass back" $SYS openssl dgst -provider pkcs11 -sha256 -sign "${U}rsa2048;type=private" -out "$WORK/sig" "$WORK/msg"
-  ok   "rollback restores the previous state"             $SYS "$CTL" rollback
+  sed 's/^epoch: 1$/epoch: 2/' "$WORK/profile.yaml" > "$WORK/e2.yaml"
+  "$CTL" build "$WORK/e2.yaml" --out "$WORK/e2.bin" --sign-key "$ROOT/tests/keys/TEST-ONLY-policy-signing.pem" >/dev/null 2>&1
+  ok   "apply epoch 2 --pkcs11"                           $SYS "$CTL" apply "$WORK/e2.yaml" --policy "$WORK/e2.bin" \
+         --pkcs11-module "$P11MOD" ${INITARGS:+--pkcs11-init-args "$INITARGS"} --pkcs11-pin-file /etc/lexcipher/token.pin
+  ok   "rollback to epoch 1"                              sh -c "$SYS '$CTL' rollback && $SYS '$CTL' status 2>&1 | grep -Eq '^epoch: +1$'"
+  ok   "  … raw pkcs11 still off, RSA-2048 token key still denied" sh -c "! $SYS openssl list -providers | grep -qx '  pkcs11' && ! $SYS openssl dgst -sha256 -sign '${U}rsa2048;type=private' -out '$WORK/sig' '$WORK/msg'"
 }
 
 echo "== lexcipher-pkcs11 on $TOKEN, $(openssl version) =="

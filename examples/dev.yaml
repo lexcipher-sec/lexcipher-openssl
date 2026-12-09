@@ -33,7 +33,10 @@ crypto:
   rsa:
     keygen: { min_bits: 3072, max_bits: 16384, min_e: 65537, mode: enforce }
     sign:   { min_bits: 3072, paddings: [pss], mode: enforce }
-    verify: { min_bits: 2048, paddings: [pss, pkcs1], mode: audit }
+    verify: { min_bits: 2048, max_bits: 16384, paddings: [pss, pkcs1], mode: audit }
+  dh:                       # finite-field DH: size of the prime p
+    keygen:  { min_bits: 3072, max_bits: 8192, mode: enforce }
+    keyexch: { min_bits: 3072, max_bits: 8192, mode: enforce }   # max bounds a peer's parameters
 
 audit:
   enabled: true

@@ -50,11 +50,14 @@ crypto:
   rsa:
     keygen: { min_bits: 3072, max_bits: 16384, min_e: 65537, mode: enforce }
     sign:   { min_bits: 2048, paddings: [pss, pkcs1], mode: enforce }
-    verify: { min_bits: 2048, paddings: [pss, pkcs1], mode: enforce }
+    verify: { min_bits: 2048, max_bits: 16384, paddings: [pss, pkcs1], mode: enforce }
     asym_cipher: { min_bits: 2048, paddings: [oaep, pkcs1], mode: audit }
   ec:
     keygen:  { curves: [P-256, P-384, P-521], mode: enforce }
     keyexch: { curves: [P-256, P-384, P-521], mode: enforce }
+  dh:                       # finite-field DH outside TLS too (TLS is bounded by ffdhe3072 above)
+    keygen:  { min_bits: 3072, max_bits: 8192, mode: enforce }
+    keyexch: { min_bits: 3072, max_bits: 8192, mode: enforce }
   pbkdf2: { min_iterations: 10000, min_salt_len: 16, digests: [SHA2-256, SHA2-512], mode: audit }
 
 audit:

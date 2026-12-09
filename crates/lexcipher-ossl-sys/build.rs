@@ -38,6 +38,7 @@ const INT_CONSTS: &[&str] = &[
     "OSSL_FUNC_KEYMGMT_GEN",
     "OSSL_FUNC_KEYMGMT_GEN_CLEANUP",
     "OSSL_FUNC_KEYMGMT_GET_PARAMS",
+    "OSSL_FUNC_KEYMGMT_FREE",
     "OSSL_FUNC_KEYMGMT_NEW",
     // newctx of every operation (audit-mode use events)
     "OSSL_FUNC_DIGEST_NEWCTX",

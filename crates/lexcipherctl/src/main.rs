@@ -387,6 +387,17 @@ fn inspect(path: &str) -> Result<(), String> {
             );
         }
     }
+    for (i, op) in ["keygen", "keyexch"].iter().enumerate() {
+        let r = &p.dh[i];
+        if r.mode != 0 {
+            println!(
+                "dh.{op:<13} {:?} min_bits={} max_bits={}",
+                RuleMode::from_u8(r.mode).unwrap_or(RuleMode::Enforce),
+                r.min_bits.get(),
+                r.max_bits.get()
+            );
+        }
+    }
     if p.pbkdf2.mode != 0 {
         println!(
             "pbkdf2:          {:?} min_iter={} min_salt={} digests={}",

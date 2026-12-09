@@ -56,6 +56,19 @@ expect fail "RSA-2048 keygen denied (enforce)"             openssl genpkey -algo
 expect fail "RSA keygen with no bits (OpenSSL default 2048) denied" openssl genpkey -algorithm RSA -out "$WORK/kdef.pem"
 expect ok   "RSA-3072 keygen allowed"                      openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$WORK/k3072.pem"
 expect fail "RSA-PSS 2048 keygen denied"                   openssl genpkey -algorithm RSA-PSS -pkeyopt rsa_keygen_bits:2048 -out "$WORK/pss.pem"
+# dh.keygen / dh.keyexch: 3072..8192 bits (examples/dev.yaml)
+expect fail "DH ffdhe2048 keygen denied (dh.keygen min_bits)" openssl genpkey -algorithm DH -pkeyopt group:ffdhe2048 -out "$WORK/dh2048.pem"
+expect ok   "DH ffdhe3072 keygen allowed"                  openssl genpkey -algorithm DH -pkeyopt group:ffdhe3072 -out "$WORK/dha.pem"
+expect fail "DH 1024-bit parameter generation denied"      openssl genpkey -genparam -algorithm DH -pkeyopt dh_paramgen_prime_len:1024 -out "$WORK/dhp.pem"
+OPENSSL_CONF=/dev/null openssl genpkey -algorithm DH -pkeyopt group:ffdhe3072 -out "$WORK/dhb.pem" 2>/dev/null
+OPENSSL_CONF=/dev/null openssl pkey -in "$WORK/dhb.pem" -pubout -out "$WORK/dhb.pub" 2>/dev/null
+expect ok   "DH ffdhe3072 derive allowed"                  openssl pkeyutl -derive -inkey "$WORK/dha.pem" -peerkey "$WORK/dhb.pub" -out "$WORK/dh.sec"
+# A 2048-bit key made without lexcipher (an imported key): refused at derive.
+OPENSSL_CONF=/dev/null openssl genpkey -algorithm DH -pkeyopt group:ffdhe2048 -out "$WORK/dhc.pem" 2>/dev/null
+OPENSSL_CONF=/dev/null openssl genpkey -algorithm DH -pkeyopt group:ffdhe2048 -out "$WORK/dhd.pem" 2>/dev/null
+OPENSSL_CONF=/dev/null openssl pkey -in "$WORK/dhd.pem" -pubout -out "$WORK/dhd.pub" 2>/dev/null
+expect fail "DH ffdhe2048 derive with an imported key denied (dh.keyexch)" openssl pkeyutl -derive -inkey "$WORK/dhc.pem" -peerkey "$WORK/dhd.pub" -out "$WORK/dh2.sec"
+expect ok   "same derive without lexcipher works (the check can fail)" env OPENSSL_CONF=/dev/null openssl pkeyutl -derive -inkey "$WORK/dhc.pem" -peerkey "$WORK/dhd.pub" -out "$WORK/dh3.sec"
 expect ok   "EC P-384 keygen allowed"                      openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out "$WORK/ec.pem"
 expect ok   "RSA-3072 self-signed cert (RSA-PSS)"          openssl req -x509 -new -key "$WORK/k3072.pem" -sigopt rsa_padding_mode:pss -subj /CN=lexcipher -days 1 -out "$WORK/c.pem"
 expect fail "RSA PKCS#1 v1.5 cert signature denied (rsa.sign paddings: [pss])" openssl req -x509 -new -key "$WORK/k3072.pem" -subj /CN=lexcipher -days 1 -out "$WORK/c-pkcs1.pem"

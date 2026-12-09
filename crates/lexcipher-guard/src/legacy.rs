@@ -11,7 +11,7 @@ use core::ffi::{c_int, c_uchar, c_uint, c_ulong, c_void};
 use core::ptr::null_mut;
 use lexcipher_format::model::padding;
 use lexcipher_format::registry::AlgClass;
-use lexcipher_format::{EcFacts, EcOp, HmacFacts, RsaFacts, RsaOp};
+use lexcipher_format::{DhOp, EcFacts, EcOp, HmacFacts, RsaFacts, RsaOp};
 
 /// `hook!{ fn NAME(args) -> RET; deny EXPR; op "x"; check |call| EXPR }`
 macro_rules! hook {
@@ -238,7 +238,24 @@ hook! {
         deny -1; op "keyexch"; check |k| ec_check(&k, AlgClass::KeyExch, "ECDH", EcOp::KeyExch, "ec.keyexch", key);
 }
 
-// ---------------------------------------------------------------- DSA / DH (table modes only)
+// ---------------------------------------------------------------- DH
+
+fn dh_check(k: &Call, class: AlgClass, op: DhOp, rule: &str, bits: u32) -> bool {
+    k.alg(class, "DH") && k.rule("DH", rule, |p| p.eval_dh(op, bits))
+}
+
+hook! {
+    fn DH_generate_parameters_ex(dh: P, prime_len: c_int, generator: c_int, cb: P) -> c_int; deny 0; op "keygen";
+        check |k| dh_check(&k, AlgClass::Keymgmt, DhOp::Keygen, "dh.keygen", prime_len.max(0) as u32);
+    fn DH_generate_key(dh: P) -> c_int; deny 0; op "keygen";
+        check |k| dh_check(&k, AlgClass::Keymgmt, DhOp::Keygen, "dh.keygen", ossl::dh_bits(dh));
+    fn DH_compute_key(key: *mut c_uchar, pubkey: P, dh: P) -> c_int; deny -1; op "keyexch";
+        check |k| dh_check(&k, AlgClass::KeyExch, DhOp::KeyExch, "dh.keyexch", ossl::dh_bits(dh));
+    fn DH_compute_key_padded(key: *mut c_uchar, pubkey: P, dh: P) -> c_int; deny -1; op "keyexch";
+        check |k| dh_check(&k, AlgClass::KeyExch, DhOp::KeyExch, "dh.keyexch", ossl::dh_bits(dh));
+}
+
+// ---------------------------------------------------------------- DSA (table modes only)
 
 hook! {
     fn DSA_generate_key(dsa: P) -> c_int; deny 0; op "keygen"; check |k| k.alg(AlgClass::Keymgmt, "DSA");
@@ -248,9 +265,6 @@ hook! {
     fn DSA_verify(t: c_int, d: *const c_uchar, dlen: c_int, sig: *const c_uchar, siglen: c_int, dsa: P) -> c_int;
         deny -1; op "verify"; check |k| k.alg(AlgClass::Signature, "DSA");
     fn DSA_do_verify(d: *const c_uchar, dlen: c_int, sig: P, dsa: P) -> c_int; deny -1; op "verify"; check |k| k.alg(AlgClass::Signature, "DSA");
-    fn DH_generate_key(dh: P) -> c_int; deny 0; op "keygen"; check |k| k.alg(AlgClass::Keymgmt, "DH");
-    fn DH_compute_key(key: *mut c_uchar, pubkey: P, dh: P) -> c_int; deny -1; op "keyexch"; check |k| k.alg(AlgClass::KeyExch, "DH");
-    fn DH_compute_key_padded(key: *mut c_uchar, pubkey: P, dh: P) -> c_int; deny -1; op "keyexch"; check |k| k.alg(AlgClass::KeyExch, "DH");
 }
 
 // ---------------------------------------------------------------- ENGINE

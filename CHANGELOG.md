@@ -31,6 +31,16 @@ schema and the CLI may change in minor releases.
   contexts, sticky token sessions, empty / 8 MiB messages, section order, audit mode,
   table denies, default deny (`strict`), fips backend.
 
+- `crypto.dh.keygen` / `crypto.dh.keyexch` (`min_bits`, optional `max_bits`, `mode`):
+  finite-field DH key size, outside TLS as well. The provider checks the size of `p` on
+  every generated DH / DHX key or parameter set (the key is dropped when refused) and at
+  `derive` (so keys made elsewhere are covered); the guard checks `DH_generate_key`,
+  `DH_generate_parameters_ex` and `DH_compute_key(_padded)`. `max_bits` bounds the cost
+  of parameters a peer sends. `lexcipherctl build` rejects a `tls.groups` `ffdhe*` group
+  that an enforced DH rule refuses, and `inspect` prints the rules.
+- Examples: `rsa.verify.max_bits: 16384` (peer keys), `dh` rules in `dev` and
+  `transitional`.
+
 ### Fixed
 
 - EL: the drop-in's `[pkcs11_sect] activate = 0` did not reliably switch off raw pkcs11.
@@ -55,6 +65,12 @@ schema and the CLI may change in minor releases.
   session, and the next, allowed, signature with that key failed.
 
 ### Changed
+
+- **Breaking: `policy.bin` format v4** (same length; `dh` takes 32 of the 64 reserved
+  bytes). A v3 runtime refuses a v4 policy and a v4 runtime refuses v3, so a new DH rule
+  is never silently ignored. Rebuild policies with this `lexcipherctl`; `apply` still reads
+  the epoch of an installed v2 / v3 policy for anti-rollback. The YAML `schema_version`
+  stays 1 (`dh` is optional).
 
 - **lexcipher-guard no longer allows raw `pkcs11`**: loading it from code, by module path,
   or activating it through a configuration the application loads is refused like

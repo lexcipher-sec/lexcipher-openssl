@@ -16,8 +16,8 @@ crypto:
     macs:      { allow: [HMAC, CMAC, GMAC] }
     kdfs:      { allow: [HKDF, TLS13-KDF, TLS1-PRF, PBKDF2] }
     rand:      { allow: [CTR-DRBG, HASH-DRBG, HMAC-DRBG, SEED-SRC, JITTER] }
-    keymgmt:   { allow: [RSA, RSA-PSS, EC, X25519, ED25519, HKDF, TLS1-PRF, HMAC] }
-    key_exchange: { allow: [ECDH, X25519, HKDF, TLS1-PRF] }
+    keymgmt:   { allow: [RSA, RSA-PSS, EC, DH, X25519, ED25519, HKDF, TLS1-PRF, HMAC] }
+    key_exchange: { allow: [ECDH, DH, X25519, HKDF, TLS1-PRF] }
     signatures: { allow: [RSA, 'RSA-SHA2-*', ECDSA, 'ECDSA-SHA2-*', ED25519, HMAC] }
     asym_ciphers: { allow: [RSA] }
     skeymgmt:  { allow: [AES, GENERIC-SECRET] }
@@ -31,6 +31,9 @@ crypto:
     sign:    { curves: [P-384, P-521], mode: enforce }
     verify:  { curves: [P-256, P-384, P-521], mode: enforce }
     keyexch: { curves: [P-384, P-521], mode: enforce }
+  dh:
+    keygen:  { min_bits: 3072, max_bits: 8192, mode: enforce }
+    keyexch: { min_bits: 3072, max_bits: 8192, mode: enforce }
   hmac: { min_digest_bits: 256, min_key_len: 32, mode: enforce }
 
 audit:

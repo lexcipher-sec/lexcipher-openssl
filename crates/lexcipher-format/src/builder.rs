@@ -1,7 +1,7 @@
 //! Building and encoding policies. Used by `lexcipherctl` and tests; the provider never builds.
 
 use crate::layout::*;
-use crate::model::{AlgMode, Backend, EcOp, RsaOp, RuleMode, SigAlg};
+use crate::model::{AlgMode, Backend, DhOp, EcOp, RsaOp, RuleMode, SigAlg};
 use crate::registry::{self, AlgClass};
 use zerocopy::little_endian::{I64, U16, U32, U64};
 use zerocopy::{FromZeros, IntoBytes};
@@ -127,6 +127,14 @@ impl PolicyBuilder {
 
     pub fn ec_digests(mut self, op: EcOp, digests: AlgSet) -> Self {
         self.p.ec[op as usize].digests = digests;
+        self
+    }
+
+    pub fn dh(mut self, op: DhOp, min_bits: u16, max_bits: u16, mode: RuleMode) -> Self {
+        let r = &mut self.p.dh[op as usize];
+        r.min_bits = U16::new(min_bits);
+        r.max_bits = U16::new(max_bits);
+        r.mode = mode as u8;
         self
     }
 

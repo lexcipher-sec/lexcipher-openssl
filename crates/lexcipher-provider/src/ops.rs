@@ -20,7 +20,7 @@ use core::ffi::{CStr, c_char, c_int, c_void};
 use lexcipher_format::model::padding;
 use lexcipher_format::registry::{self, AlgClass};
 use lexcipher_format::{
-    AlgMode, EcFacts, EcOp, HmacFacts, Payload, Pbkdf2Facts, RsaFacts, RsaOp, Verdict,
+    AlgMode, DhOp, EcFacts, EcOp, HmacFacts, Payload, Pbkdf2Facts, RsaFacts, RsaOp, Verdict,
 };
 use lexcipher_ossl_sys::*;
 use std::collections::HashMap;
@@ -63,6 +63,8 @@ pub(crate) enum Kind {
         fixed_digest: Option<u8>,
     },
     Ecdh,
+    /// Finite-field `DH` key agreement (size of the key's prime).
+    Dh,
     Pbkdf2,
     Hmac,
     RsaAsym,
@@ -162,7 +164,7 @@ fn backend<F: Copy>(ctx: *mut c_void, id: c_int) -> Option<(F, Info, &'static Sl
 // ------------------------------------------------------------------------------------
 // Parameter helpers
 
-fn query_int(get: GetParams, obj: *mut c_void, key: &'static CStr) -> Option<c_int> {
+pub(crate) fn query_int(get: GetParams, obj: *mut c_void, key: &'static CStr) -> Option<c_int> {
     let mut v: c_int = 0;
     let mut p = [
         param(
@@ -253,6 +255,9 @@ fn capture_key(s: &Slot, provkey: *mut c_void, i: &mut Info) {
     match s.kind {
         Kind::RsaSig { .. } | Kind::RsaAsym => {
             i.key_bits = query_int(get, provkey, OSSL_PKEY_PARAM_BITS).map(|b| b as u32);
+        }
+        Kind::Dh => {
+            i.key_bits = query_int(get, provkey, OSSL_PKEY_PARAM_BITS).map(|b| b.max(0) as u32);
         }
         Kind::EcdsaSig { .. } | Kind::Ecdh => {
             i.curve = Some(
@@ -733,7 +738,7 @@ unsafe extern "C" fn verify_message_final(ctx: *mut c_void) -> c_int {
 }
 
 // ------------------------------------------------------------------------------------
-// keyexch (ECDH curve rule)
+// keyexch (ECDH curve rule, DH size rule)
 
 unsafe extern "C" fn kx_init(
     ctx: *mut c_void,
@@ -766,13 +771,22 @@ unsafe extern "C" fn kx_derive(
         let Some((f, i, s)) = backend::<Out4>(ctx, OSSL_FUNC_KEYEXCH_DERIVE) else {
             return 0;
         };
-        let facts = EcFacts {
-            curve_idx: i.curve.flatten(),
-            digest_idx: None,
+        let ok = if s.kind == Kind::Dh {
+            // Unknown size (no key seen at init) is 0: below any minimum.
+            let bits = i.key_bits.unwrap_or(0);
+            decide(&i, s, "derive", "dh.keyexch", |p| {
+                p.eval_dh(DhOp::KeyExch, bits)
+            })
+        } else {
+            let facts = EcFacts {
+                curve_idx: i.curve.flatten(),
+                digest_idx: None,
+            };
+            decide(&i, s, "derive", "ec.keyexch", |p| {
+                p.eval_ec(EcOp::KeyExch, &facts)
+            })
         };
-        if !decide(&i, s, "derive", "ec.keyexch", |p| {
-            p.eval_ec(EcOp::KeyExch, &facts)
-        }) {
+        if !ok {
             return 0;
         }
         // SAFETY: forward.
@@ -1100,6 +1114,7 @@ pub(crate) fn kind_for(op: c_int, canonical: Option<&str>, mode: AlgMode) -> Opt
             }
         }
         x if x == OSSL_OP_KEYEXCH && c == "ECDH" => Kind::Ecdh,
+        x if x == OSSL_OP_KEYEXCH && c == "DH" => Kind::Dh,
         x if x == OSSL_OP_KDF && c == "PBKDF2" => Kind::Pbkdf2,
         x if x == OSSL_OP_MAC && c == "HMAC" => Kind::Hmac,
         x if x == OSSL_OP_ASYM_CIPHER && c == "RSA" => Kind::RsaAsym,
@@ -1110,11 +1125,13 @@ pub(crate) fn kind_for(op: c_int, canonical: Option<&str>, mode: AlgMode) -> Opt
     (Some(op) != OSSL_OP_SKEYMGMT).then_some(k)
 }
 
-/// Backend key inspectors (`get_params` of the RSA and EC keymgmt), found once per load.
+/// Backend key inspectors (`get_params` of the RSA, EC and DH keymgmt), found once per load.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct KeyInspectors {
     pub rsa: Option<GetParams>,
     pub ec: Option<GetParams>,
+    /// Also reads DHX keys: OpenSSL's DH and DHX keymgmt share one key type.
+    pub dh: Option<GetParams>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1298,12 +1315,13 @@ fn slot_for(
     let key_get_params = match kind {
         Kind::RsaSig { .. } | Kind::RsaAsym => keys.rsa,
         Kind::EcdsaSig { .. } | Kind::Ecdh => keys.ec,
+        Kind::Dh => keys.dh,
         _ => None,
     };
     if key_get_params.is_none()
         && matches!(
             kind,
-            Kind::RsaSig { .. } | Kind::RsaAsym | Kind::EcdsaSig { .. } | Kind::Ecdh
+            Kind::RsaSig { .. } | Kind::RsaAsym | Kind::EcdsaSig { .. } | Kind::Ecdh | Kind::Dh
         )
     {
         return Err(format!(

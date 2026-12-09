@@ -143,7 +143,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "lexcipher-auditd"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "libc",
  "serde_json",
@@ -152,14 +152,14 @@ dependencies = [
 
 [[package]]
 name = "lexcipher-format"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "zerocopy",
 ]
 
 [[package]]
 name = "lexcipher-guard"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "lexcipher-format",
  "libc",
@@ -167,11 +167,11 @@ dependencies = [
 
 [[package]]
 name = "lexcipher-ossl-sys"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "lexcipher-provider"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "lexcipher-format",
  "lexcipher-ossl-sys",
@@ -180,7 +180,7 @@ dependencies = [
 
 [[package]]
 name = "lexcipherctl"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "lexcipher-format",
  "libc",

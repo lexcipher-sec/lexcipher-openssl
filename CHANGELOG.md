@@ -7,6 +7,8 @@ schema and the CLI may change in minor releases.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-09
+
 ### Added
 
 - `lexcipherctl check-load [policy.bin]`: runs the release provider's exact file-loader
@@ -17,6 +19,19 @@ schema and the CLI may change in minor releases.
 - Provider / guard `init_failed` events are now sent to `lexcipher-auditd` (with
   `decision: "init_failed"` and the loader's `reason`), without adding stderr output in
   release builds.
+
+### Security
+
+- `serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659), and `serde`
+  1.0.230 (1.0.229 was yanked).
+
+### Changed
+
+- `sha2` 0.11 (`lexcipher-auditd` hash chain; same SHA-256 output, so existing logs still
+  verify).
+- CI and release workflows: `actions/checkout` v7, `actions/attest-build-provenance` v4,
+  AlmaLinux images pinned by digest. The Wolfi test image is pulled from Docker Hub
+  (`chainguard/wolfi-base`), and its packages come from `packages.wolfi.dev`.
 
 ## [0.3.0] - 2026-12-05
 
@@ -158,7 +173,8 @@ First public pre-release.
   so not every operation-level rule applies to them. `tests/integration/pkcs11.sh`
   reports these as known gaps.
 
-[Unreleased]: https://github.com/lexcipher-sec/lexcipher-openssl/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/lexcipher-sec/lexcipher-openssl/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/lexcipher-sec/lexcipher-openssl/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/lexcipher-sec/lexcipher-openssl/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/lexcipher-sec/lexcipher-openssl/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/lexcipher-sec/lexcipher-openssl/compare/v0.1.0...v0.2.0

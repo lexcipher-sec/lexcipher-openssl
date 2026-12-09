@@ -221,7 +221,7 @@ suite_system() {
   ok   "exactly lexcipher, lexcipher-pkcs11 and the guard are active" sh -c "[ \$(openssl list -providers | grep -c 'status: active') = 3 ]"
   no   "unknown hsm kind refused"                        sh -c "sed 's/^hsm = hsm:pkcs11$/hsm = hsm:other/' '$WORK/lex.cnf' > '$WORK/badkind.cnf' && OPENSSL_CONF='$WORK/badkind.cnf' openssl list -providers | grep -q 'pkcs11 keys'"
   no   "unknown hsm kind: token key unreachable"         env OPENSSL_CONF="$WORK/badkind.cnf" openssl dgst -sha384 -sign "${U}ec384;type=private" -out "$WORK/sig" "$WORK/msg"
-  ok   "gen --pkcs11 lists lexcipher-pkcs11 in provider_sect"sh -c "'$CTL' gen openssl-cnf '$WORK/profile.yaml' --pkcs11 2>/dev/null | grep -q '^lexcipher-pkcs11 = lexcipher_pkcs11_sect$'"
+  ok   "gen --pkcs11 lists lexcipher-pkcs11 in provider_sect" sh -c "'$CTL' gen openssl-cnf '$WORK/profile.yaml' --pkcs11 2>/dev/null | grep -q '^lexcipher-pkcs11 = lexcipher_pkcs11_sect$'"
   echo 0000 > "$WORK/badpin"; gen "$P11MOD" "$WORK/badpin" > "$WORK/badpin.cnf"
   no   "wrong PIN: token key unusable"                   env OPENSSL_CONF="$WORK/badpin.cnf" openssl dgst -sha384 -sign "${U}ec384;type=private" -out "$WORK/sig" "$WORK/msg"
   ok   "wrong PIN: software crypto unaffected"           env OPENSSL_CONF="$WORK/badpin.cnf" openssl dgst -sha256 "$WORK/msg"

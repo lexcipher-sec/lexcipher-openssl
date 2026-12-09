@@ -19,7 +19,7 @@ macro_rules! hook {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn $name($($arg: $ty),*) -> $ret {
             let $c = Call { api: crate::cstr!(stringify!($name)), op: $op };
-            if !crate::shield(false, || $check) {
+            if !crate::check(|| $check) {
                 return $deny;
             }
             match real!(@id $name; fn($($ty),*) -> $ret) {
@@ -37,7 +37,7 @@ macro_rules! hook_void {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn $name($($arg: $ty),*) {
             let $c = Call { api: crate::cstr!(stringify!($name)), op: $op };
-            if !crate::shield(false, || $check) {
+            if !crate::check(|| $check) {
                 abort_denied($c.api);
             }
             match real!(@id $name; fn($($ty),*)) {

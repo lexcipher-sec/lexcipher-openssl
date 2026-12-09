@@ -210,7 +210,7 @@ pub unsafe extern "C" fn X509_verify_cert(ctx: P) -> c_int {
     };
     // SAFETY: caller's X509_STORE_CTX forwarded unchanged.
     let r = unsafe { real_verify(ctx) };
-    if r != 1 {
+    if r != 1 || crate::busy() {
         return r;
     }
     crate::shield(0, || enforce_chain(ctx))

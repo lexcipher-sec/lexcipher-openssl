@@ -143,6 +143,26 @@ suite_keys() {
   run openssl genpkey -propquery provider=lexcipher-pkcs11 -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -pkeyopt "pkcs11_uri:${U}new384" -out /dev/null
   ok   "EC P-384 keygen on the token"                    openssl pkey -pubin -in "${U}new384;type=public" -noout
   ok   "  … and the new key signs"                       SIGN -sha384 -sign "${U}new384;type=private"
+  # Verify with the token's public key (through lexcipher-pkcs11).
+  SIGN -sha384 -sign "${U}ec384;type=private" >/dev/null 2>&1
+  ok   "verify with the token public key (P-384)"        openssl dgst -sha384 -verify "${U}ec384;type=public" -signature "$WORK/sig" "$WORK/msg"
+  no   "  … tampered message fails"                      sh -c "echo bye > '$WORK/msg2' && openssl dgst -sha384 -verify '${U}ec384;type=public' -signature '$WORK/sig' '$WORK/msg2'"
+  ok   "store lists the token keys"                      sh -c "openssl storeutl -keys '${U}ec384' | grep -q 'Pkey'"
+  # pkeyutl paths (no digest object; the padding / size rules still apply).
+  deny KeyTooSmall "pkeyutl sign with the RSA-2048 token key" sh -c "openssl dgst -sha256 -binary '$WORK/msg' > '$WORK/h256' && openssl pkeyutl -sign -inkey '${U}rsa2048;type=private' -pkeyopt rsa_padding_mode:pss -pkeyopt digest:SHA256 -in '$WORK/h256' -out '$WORK/p'"
+  ok   "pkeyutl PSS sign with the RSA-3072 token key"    sh -c "openssl pkeyutl -sign -inkey '${U}rsa3072;type=private' -pkeyopt rsa_padding_mode:pss -pkeyopt digest:SHA256 -in '$WORK/h256' -out '$WORK/p'"
+  deny PaddingNotAllowed "pkeyutl PKCS#1 sign with the RSA-3072 token key" sh -c "openssl pkeyutl -sign -inkey '${U}rsa3072;type=private' -pkeyopt digest:SHA256 -in '$WORK/h256' -out '$WORK/p'"
+  # Certificates and CMS signed by token keys.
+  ok   "CSR signed by the token key (SHA-384)"           openssl req -new -key "${U}ec384;type=private" -subj /CN=csr -sha384 -out "$WORK/x.csr"
+  deny DigestNotAllowed "CSR with SHA-224"               openssl req -new -key "${U}ec384;type=private" -subj /CN=csr -sha224 -out "$WORK/x.csr"
+  deny KeyTooSmall "self-signed cert with the RSA-2048 token key" openssl req -x509 -new -key "${U}rsa2048;type=private" -subj /CN=weak -days 1 -out "$WORK/w.crt"
+  deny CurveNotAllowed "self-signed cert with the P-521 token key" openssl req -x509 -new -key "${U}ec521;type=private" -subj /CN=p521 -sha384 -days 1 -out "$WORK/w.crt"
+  ok   "CMS signature with the token key"                sh -c "openssl req -x509 -new -key '${U}ec384;type=private' -subj /CN=cms -sha384 -days 1 -out '$WORK/cms.crt' && openssl cms -sign -signer '$WORK/cms.crt' -inkey '${U}ec384;type=private' -md sha384 -in '$WORK/msg' -out '$WORK/m.p7s' -outform DER -binary"
+  ok   "  … verifies in plain OpenSSL"                   env OPENSSL_CONF=/dev/null openssl cms -verify -in "$WORK/m.p7s" -inform DER -content "$WORK/msg" -CAfile "$WORK/cms.crt" -binary -out /dev/null
+  deny DigestNotAllowed "CMS signature with SHA-512"     openssl cms -sign -signer "$WORK/cms.crt" -inkey "${U}ec384;type=private" -md sha512 -in "$WORK/msg" -out "$WORK/m2.p7s" -outform DER -binary
+  deny KeyTooSmall "RSA-2048 token key, SHA-384 PSS"     SIGN -sha384 -sign "${U}rsa2048;type=private" -sigopt rsa_padding_mode:pss
+  ok   "RSA-3072 PSS + SHA-384"                          SIGN -sha384 -sign "${U}rsa3072;type=private" -sigopt rsa_padding_mode:pss
+  ok   "repeated signing in one process stays allowed (10x)" sh -c "for i in 1 2 3 4 5 6 7 8 9 10; do openssl dgst -sha384 -sign '${U}ec384;type=private' -out '$WORK/r\$i' '$WORK/msg' || exit 1; done"
   ok   "software keys still work (SHA-256, EC P-384)"    sh -c "openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out '$WORK/sw.pem' && openssl dgst -sha384 -sign '$WORK/sw.pem' -out '$WORK/sw.sig' '$WORK/msg'"
   deny DigestNotAllowed "software key + SHA-224 (same rule as the token)" SIGN -sha224 -sign "$WORK/sw.pem"
   no   "denied digest still denied (SHA-224)"            openssl dgst -sha224 "$WORK/msg"
@@ -198,6 +218,10 @@ suite_system() {
   ok   "generated config carries the lexcipher-pkcs11 section"  grep -q '^hsm = hsm:pkcs11$' "$WORK/lex.cnf"
   no   "generated config never activates raw pkcs11"            grep -q '^pkcs11 = ' "$WORK/lex.cnf"
   ok   "el-dropin switches raw pkcs11 off"                       sh -c "'$CTL' gen el-dropin '$WORK/profile.yaml' --pkcs11 2>/dev/null | grep -A1 '^\[pkcs11_sect\]' | grep -q 'activate = 0'"
+  ok   "exactly lexcipher, lexcipher-pkcs11 and the guard are active" sh -c "[ \$(openssl list -providers | grep -c 'status: active') = 3 ]"
+  no   "unknown hsm kind refused"                        sh -c "sed 's/^hsm = hsm:pkcs11$/hsm = hsm:other/' '$WORK/lex.cnf' > '$WORK/badkind.cnf' && OPENSSL_CONF='$WORK/badkind.cnf' openssl list -providers | grep -q 'pkcs11 keys'"
+  no   "unknown hsm kind: token key unreachable"         env OPENSSL_CONF="$WORK/badkind.cnf" openssl dgst -sha384 -sign "${U}ec384;type=private" -out "$WORK/sig" "$WORK/msg"
+  ok   "gen --pkcs11 lists lexcipher-pkcs11 in provider_sect"sh -c "'$CTL' gen openssl-cnf '$WORK/profile.yaml' --pkcs11 2>/dev/null | grep -q '^lexcipher-pkcs11 = lexcipher_pkcs11_sect$'"
   echo 0000 > "$WORK/badpin"; gen "$P11MOD" "$WORK/badpin" > "$WORK/badpin.cnf"
   no   "wrong PIN: token key unusable"                   env OPENSSL_CONF="$WORK/badpin.cnf" openssl dgst -sha384 -sign "${U}ec384;type=private" -out "$WORK/sig" "$WORK/msg"
   ok   "wrong PIN: software crypto unaffected"           env OPENSSL_CONF="$WORK/badpin.cnf" openssl dgst -sha256 "$WORK/msg"

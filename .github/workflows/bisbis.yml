@@ -1,0 +1,19 @@
+# @bisbis on a pull request: tests, cpu, leaks, bench (default vs main vs PR), flame.
+# The suites live in https://github.com/lexcipher-sec/bisbis (folder lexcipher-openssl/).
+# This file must be on main: GitHub runs comment-triggered workflows from the default branch.
+name: bisbis
+on:
+  issue_comment:
+    types: [created]
+permissions: {}
+jobs:
+  bisbis:
+    if: github.event.issue.pull_request && contains(github.event.comment.body, '@bisbis')
+    uses: lexcipher-sec/bisbis/.github/workflows/bisbis.yml@main
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    # BISBIS_APP_ID / BISBIS_PRIVATE_KEY (organization secrets). Only the gate and report
+    # jobs read them; the job that runs the pull request's code gets no secrets.
+    secrets: inherit

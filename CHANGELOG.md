@@ -41,9 +41,17 @@ schema and the CLI may change in minor releases.
   OpenSSL reads `/etc/pki/tls/openssl.d/` in directory order, not sorted, so when the
   pkcs11-provider package's `pkcs11-provider.conf` was read after `lexcipher.conf`, raw
   pkcs11 stayed active and token keys bypassed the policy. `apply` now takes that file over
-  while it exists (backup as `.prev`, restored by `rollback`, never deleted). After
-  installing, it fails and rolls back if raw pkcs11 is still active in the system
-  configuration.
+  while it exists (original kept as `.prev`, never deleted). After installing, it fails
+  and rolls back if raw pkcs11 is still active in the system configuration.
+
+- `rollback` could re-activate raw pkcs11: it swaps every managed file with its `.prev`,
+  and the package file's `.prev` is the package original when the file was reverted
+  between two applies or the package arrived after the older epoch. Rollback now keeps
+  the package file taken over and, on a live EL system, checks that raw pkcs11 is off.
+
+- A failed `apply` left the rejected policy and config in `.prev`, so the next `rollback`
+  installed exactly what had just failed its checks. A failed apply now puts the backups
+  back as they were.
 
 - Signature `digest_sign_update` / `digest_verify_update` (and the 3.4+ message
   updates) are checked against the policy, not only `final`. A token starts its PKCS#11

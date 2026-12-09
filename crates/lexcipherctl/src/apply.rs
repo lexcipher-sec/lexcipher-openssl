@@ -406,6 +406,22 @@ fn restore(l: &Layout) -> Result<(), String> {
     Ok(())
 }
 
+/// Every installed lexcipher state has the pkcs11-provider package file taken over (apply
+/// always writes it when the package is there). Rolling back must not put the package's
+/// original back: it activates raw pkcs11, which bypasses the policy. The original stays in
+/// `.prev`, so a later swap brings it back here again and is corrected again.
+fn keep_pkcs11_package_off(l: &Layout) -> Result<(), String> {
+    let pkg = l.p(EL_PKCS11_PKG);
+    let Ok(cur) = std::fs::read(&pkg) else {
+        return Ok(());
+    };
+    if cur == native::EL_PKCS11_PKG_CONF.as_bytes() {
+        return Ok(());
+    }
+    write_atomic(&prev(&pkg), &cur)?;
+    write_atomic(&pkg, native::EL_PKCS11_PKG_CONF.as_bytes())
+}
+
 pub fn rollback(root: &Path) -> Result<(), String> {
     let l = Layout::new(root);
     let prev_path = prev(&l.policy());
@@ -427,8 +443,12 @@ pub fn rollback(root: &Path) -> Result<(), String> {
     // The installed file may be the broken one we are rolling back from.
     let from = installed(&l).unwrap_or(None);
     restore(&l)?;
+    if l.is_el() {
+        keep_pkcs11_package_off(&l)?;
+    }
     if l.is_el() && l.live {
         crypto_policies_set(l.p(EL_PMOD).exists())?;
+        no_raw_pkcs11(None).map_err(|e| format!("after rollback: {e}"))?;
     }
     let to = installed(&l).unwrap_or(None);
     eprintln!(
@@ -606,7 +626,7 @@ crypto: {{}}
     const PKG: &str = "[provider_sect]\npkcs11 = pkcs11_sect\n\n[pkcs11_sect]\nactivate = 1\n";
 
     #[test]
-    fn el_apply_takes_over_the_pkcs11_package_file_and_rollback_restores_it() {
+    fn el_apply_takes_over_the_pkcs11_package_file_and_rollback_keeps_it_off() {
         let root = el_root("pkg");
         let pkg = root.join(EL_PKCS11_PKG);
         let opts = Opts {
@@ -631,9 +651,57 @@ crypto: {{}}
         let now = std::fs::read_to_string(&pkg).unwrap();
         assert_eq!(now, native::EL_PKCS11_PKG_CONF);
         assert!(!now.contains("pkcs11 = pkcs11_sect") && now.contains("activate = 0"));
-        // Rollback to epoch 5 brings the package's original back.
+        // Rollback to epoch 5 keeps it taken over (the original would re-activate raw
+        // pkcs11, a bypass) and keeps the original as the backup.
         rollback(&root).unwrap();
-        assert_eq!(std::fs::read_to_string(&pkg).unwrap(), PKG);
+        assert_eq!(
+            std::fs::read_to_string(&pkg).unwrap(),
+            native::EL_PKCS11_PKG_CONF
+        );
+        assert_eq!(std::fs::read_to_string(prev(&pkg)).unwrap(), PKG);
+        // Rolling back again (the swap returns to epoch 6) never exposes the original either.
+        rollback(&root).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&pkg).unwrap(),
+            native::EL_PKCS11_PKG_CONF
+        );
+        assert_eq!(std::fs::read_to_string(prev(&pkg)).unwrap(), PKG);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn el_rollback_after_the_package_file_was_reverted_keeps_raw_pkcs11_off() {
+        let root = el_root("pkgdrift");
+        let pkg = root.join(EL_PKCS11_PKG);
+        std::fs::write(&pkg, PKG).unwrap();
+        let opts = Opts {
+            root: &root,
+            module: native::DEFAULT_MODULE,
+            pkcs11: Some(native::Pkcs11::default()),
+            smoke: false,
+            allow_unsigned: true,
+        };
+        let put = |e: u64| {
+            let (prof, bin) = build_v3(e);
+            let src = root.join(format!("e{e}.bin"));
+            std::fs::write(&src, &bin).unwrap();
+            apply(&prof, src.to_str().unwrap(), &opts).unwrap();
+        };
+        put(1);
+        // A package reinstall (or an admin) puts the original back between two applies.
+        std::fs::write(&pkg, PKG).unwrap();
+        put(2);
+        assert_eq!(
+            std::fs::read_to_string(&pkg).unwrap(),
+            native::EL_PKCS11_PKG_CONF
+        );
+        rollback(&root).unwrap();
+        let now = std::fs::read_to_string(&pkg).unwrap();
+        assert!(
+            !now.contains("pkcs11 = pkcs11_sect"),
+            "rollback re-activated raw pkcs11"
+        );
+        assert_eq!(now, native::EL_PKCS11_PKG_CONF);
         let _ = std::fs::remove_dir_all(&root);
     }
 

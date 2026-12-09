@@ -37,6 +37,9 @@ softhsm)
   export SOFTHSM2_CONF="$WORK/softhsm2.conf"; mkdir "$WORK/tokens"
   echo "directories.tokendir = $WORK/tokens" > "$SOFTHSM2_CONF"
   softhsm2-util --init-token --free --label lexcipher --pin $PIN --so-pin $SOPIN >/dev/null || exit 1
+  # Debian's SoftHSM crashes in C_Finalize when pkcs11-provider unloads it (seen with
+  # raw pkcs11, no lexcipher): pkcs11-provider's documented quirk for that.
+  [ -f /etc/debian_version ] && QUIRKS=no-deinit
   TOK=lexcipher ;;
 kryoptic)
   P11MOD=$(first /usr/lib64/pkcs11/libkryoptic_pkcs11.so /usr/lib64/libkryoptic_pkcs11.so \
@@ -73,6 +76,7 @@ module = $P11PROV
 pkcs11-module-path = $P11MOD
 ${INITARGS:+pkcs11-module-init-args = $INITARGS}
 pkcs11-module-token-pin = $PIN
+${QUIRKS:+pkcs11-module-quirks = $QUIRKS}
 pkcs11-module-block-operations = digest
 activate = 1
 CNF
@@ -100,7 +104,7 @@ grep -q 'MDC2, SHA2-224]' "$WORK/profile.yaml" && grep -q '^  ec:' "$WORK/profil
 "$CTL" build "$WORK/profile.yaml" --out "$WORK/policy.bin" --sign-key "$ROOT/tests/keys/TEST-ONLY-policy-signing.pem" 2>/dev/null || exit 1
 echo $PIN > "$WORK/pin"; chmod 600 "$WORK/pin"
 gen() { "$CTL" gen openssl-cnf "$WORK/profile.yaml" --module "$MODULE" --pkcs11-module "$1" \
-          ${INITARGS:+--pkcs11-init-args "$INITARGS"} --pkcs11-pin-file "$2" 2>/dev/null; }
+          ${INITARGS:+--pkcs11-init-args "$INITARGS"} ${QUIRKS:+--pkcs11-quirks "$QUIRKS"} --pkcs11-pin-file "$2" 2>/dev/null; }
 gen "$P11MOD" "$WORK/pin" > "$WORK/lex.cnf" || exit 1
 export OPENSSL_CONF="$WORK/lex.cnf" LEXCIPHER_TEST_POLICY_PATH="$WORK/policy.bin"
 
@@ -267,7 +271,7 @@ policy() {
   "$CTL" build "$WORK/$n.yaml" --out "$WORK/$n.bin" --sign-key "$ROOT/tests/keys/TEST-ONLY-policy-signing.pem" >"$WORK/$n.log" 2>&1 \
     || { cat "$WORK/$n.log"; return 1; }
   "$CTL" gen openssl-cnf "$WORK/$n.yaml" --module "$MODULE" --pkcs11-module "$P11MOD" \
-    ${INITARGS:+--pkcs11-init-args "$INITARGS"} --pkcs11-pin-file "$WORK/pin" ${GENX:-} > "$WORK/$n.cnf" 2>"$WORK/$n.gen"
+    ${INITARGS:+--pkcs11-init-args "$INITARGS"} ${QUIRKS:+--pkcs11-quirks "$QUIRKS"} --pkcs11-pin-file "$WORK/pin" ${GENX:-} > "$WORK/$n.cnf" 2>"$WORK/$n.gen"
 }
 with() { local n=$1; shift; env OPENSSL_CONF="$WORK/$n.cnf" LEXCIPHER_TEST_POLICY_PATH="$WORK/$n.bin" "$@"; }
 
@@ -344,7 +348,7 @@ suite_edge() {
   # Default deny (examples/strict.yaml): pkcs11's algorithm names must resolve in the registry.
   "$CTL" build "$ROOT/examples/strict.yaml" --out "$WORK/strict.bin" --sign-key "$ROOT/tests/keys/TEST-ONLY-policy-signing.pem" >/dev/null 2>&1 \
     && "$CTL" gen openssl-cnf "$ROOT/examples/strict.yaml" --module "$MODULE" --pkcs11-module "$P11MOD" \
-         ${INITARGS:+--pkcs11-init-args "$INITARGS"} --pkcs11-pin-file "$WORK/pin" > "$WORK/strict.cnf" 2>/dev/null
+         ${INITARGS:+--pkcs11-init-args "$INITARGS"} ${QUIRKS:+--pkcs11-quirks "$QUIRKS"} --pkcs11-pin-file "$WORK/pin" > "$WORK/strict.cnf" 2>/dev/null
   ok   "default deny (strict): token P-384 + SHA-384 signs"                      with strict openssl dgst -sha384 -sign "$EC" -out "$WORK/sig" "$WORK/msg"
   ok   "default deny (strict): token P-521 signs (allowed curve there)"          with strict openssl dgst -sha512 -sign "${U}ec521;type=private" -out "$WORK/sig" "$WORK/msg"
   deny KeyTooSmall "default deny (strict): RSA-2048 token key"                   with strict openssl dgst -sha256 -sign "$W" -out "$WORK/sig" "$WORK/msg"
@@ -472,7 +476,7 @@ suite_platform() {
   rawon() { $SYS openssl list -providers 2>/dev/null | grep -q 'name: PKCS#11 Provider'; }
   at()    { $SYS "$CTL" status 2>&1 | grep -Eq "^epoch: +$1\$"; }
   put()   { $SYS "$CTL" apply "$WORK/$1.yaml" --policy "$WORK/$1.bin" \
-              --pkcs11-module "$P11MOD" ${INITARGS:+--pkcs11-init-args "$INITARGS"} --pkcs11-pin-file /etc/lexcipher/token.pin; }
+              --pkcs11-module "$P11MOD" ${INITARGS:+--pkcs11-init-args "$INITARGS"} ${QUIRKS:+--pkcs11-quirks "$QUIRKS"} --pkcs11-pin-file /etc/lexcipher/token.pin; }
   epoch() { sed "s/^epoch: 1\$/epoch: $1/" "$WORK/profile.yaml" > "$WORK/e$1.yaml"
             "$CTL" build "$WORK/e$1.yaml" --out "$WORK/e$1.bin" --sign-key "$ROOT/tests/keys/TEST-ONLY-policy-signing.pem" >/dev/null 2>&1; }
   t11()   { deny KeyTooSmall "$1" $SYS openssl dgst -sha256 -sign "${U}rsa2048;type=private" -out "$WORK/sig" "$WORK/msg"; }

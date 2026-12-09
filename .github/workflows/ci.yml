@@ -79,6 +79,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - run: tests/integration/hsm.sh ${{ matrix.token }} ${{ matrix.suite }}
+  # Debian / Ubuntu libcrypto calls its own exported functions through the PLT, so the
+  # guard also sees libcrypto calling itself (EL binds them inside the object).
+  guard-debian:
+    name: guard (debian13)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: debian:trixie
+    steps:
+      - run: apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl gcc libc6-dev pkg-config libssl-dev openssl git python3 >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - run: timeout 900 tests/integration/guard.sh
   containers:
     name: containers (${{ matrix.line }})
     runs-on: ubuntu-24.04
@@ -112,7 +124,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [lint-unit, release-artifact, integration, hsm, containers, k8s]
+    needs: [lint-unit, release-artifact, integration, hsm, guard-debian, containers, k8s]
     runs-on: ubuntu-24.04
     steps:
       - run: '[ "${{ contains(needs.*.result, ''failure'') || contains(needs.*.result, ''cancelled'') }}" = false ]'

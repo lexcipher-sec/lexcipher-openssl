@@ -134,7 +134,7 @@ macro_rules! load_hook {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn $name($ctx: P, $pname: *const c_char $(, $arg: $ty)*) -> P {
             let k = Call { api: crate::cstr!(stringify!($name)), op: "provider" };
-            if !crate::shield(false, || load_allowed(&k, $ctx, $pname)) {
+            if !crate::check(|| load_allowed(&k, $ctx, $pname)) {
                 return null_mut();
             }
             let Some(f) = real!(@id $name; fn(P, *const c_char $(, $ty)*) -> P) else {
@@ -156,7 +156,7 @@ load_hook!(OSSL_PROVIDER_try_load_ex(ctx, name, params: P, retain_fallbacks: c_i
 /// on the allowlist mean anything.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn OSSL_PROVIDER_add_builtin(ctx: P, name: *const c_char, init: P) -> c_int {
-    if !is_internal(ctx) {
+    if !is_internal(ctx) && !crate::busy() {
         let k = Call {
             api: c"OSSL_PROVIDER_add_builtin",
             op: "provider",
@@ -178,7 +178,7 @@ pub unsafe extern "C" fn OSSL_PROVIDER_set_default_search_path(
     ctx: P,
     path: *const c_char,
 ) -> c_int {
-    if !is_internal(ctx) {
+    if !is_internal(ctx) && !crate::busy() {
         let k = Call {
             api: c"OSSL_PROVIDER_set_default_search_path",
             op: "provider",
@@ -241,8 +241,10 @@ macro_rules! internal_ctx_hook {
             let Some(f) = real!(@id $name; fn(P, P) -> P) else {
                 return null_mut();
             };
-            // SAFETY: forwarded unchanged.
-            let ctx = unsafe { f(handle, dispatch) };
+            // SAFETY: forwarded unchanged. A provider's own context: libcrypto builds it
+            // with OSSL_LIB_CTX_new, which must not be seeded with the configuration
+            // (that would load lexcipher into its own inner context, recursively).
+            let ctx = crate::quiet(|| unsafe { f(handle, dispatch) });
             mark_internal(ctx);
             ctx
         }

@@ -19,10 +19,10 @@ jobs:
   lint-unit:
     name: lint + unit tests
     runs-on: ubuntu-24.04
-    container: almalinux:10
+    container: almalinux:10@sha256:ccf217024b3d5e268cc208d1edb384a1edee6359370cf6ea1ecbc42254e57375
     steps:
       - run: dnf -y -q install gcc openssl-devel pkgconf-pkg-config git binutils
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # TEST anchor for dev builds; $GITHUB_WORKSPACE is the path inside the container.
       - run: echo "LEXCIPHER_TRUST_ANCHORS=$GITHUB_WORKSPACE/tests/keys/TEST-ONLY-anchors.hex" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -33,10 +33,10 @@ jobs:
   release-artifact:
     name: release artifact check
     runs-on: ubuntu-24.04
-    container: almalinux:10
+    container: almalinux:10@sha256:ccf217024b3d5e268cc208d1edb384a1edee6359370cf6ea1ecbc42254e57375
     steps:
       - run: dnf -y -q install gcc openssl-devel pkgconf-pkg-config git binutils
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: echo "LEXCIPHER_TRUST_ANCHORS=$GITHUB_WORKSPACE/tests/keys/TEST-ONLY-anchors.hex" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       # A real release embeds the production anchor; the job proves that a build without
@@ -50,10 +50,10 @@ jobs:
   integration:
     name: integration (EL10, OpenSSL 3.5)
     runs-on: ubuntu-24.04
-    container: almalinux:10
+    container: almalinux:10@sha256:ccf217024b3d5e268cc208d1edb384a1edee6359370cf6ea1ecbc42254e57375
     steps:
       - run: dnf -y -q install gcc openssl openssl-devel pkgconf-pkg-config git binutils procps-ng diffutils findutils python3
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       # Core suite + every example policy through real `openssl` commands and a TLS handshake.
       - run: tests/all.sh
@@ -64,7 +64,7 @@ jobs:
       fail-fast: false
       matrix: { line: ["3.6", "4.0", "el10"] }
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # el10: default + fips backends, pkcs11 coexistence, valgrind, `apply` on a real EL system.
       # 3.6 / 4.0: Wolfi with that OpenSSL line.
       - run: CONTAINER_RT=docker tests/containers/run.sh ${{ matrix.line }}
@@ -76,7 +76,7 @@ jobs:
       KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
       NODE_IMAGE: kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: kind
         run: |
           curl -fsSLo "$RUNNER_TEMP/kind" "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-amd64"

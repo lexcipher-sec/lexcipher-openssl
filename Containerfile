@@ -5,7 +5,7 @@
 #   COPY --from=ghcr.io/lexcipher-sec/lexcipher-openssl:<version> /usr/lib64/ossl-modules/lexcipher.so /usr/lib64/ossl-modules/
 #   COPY --from=ghcr.io/lexcipher-sec/lexcipher-openssl:<version> /usr/lib/lexcipher/ /usr/lib/lexcipher/
 # then install a signed policy and run `lexcipherctl guard enable` in that image.
-FROM docker.io/library/almalinux:10-minimal
+FROM docker.io/library/almalinux:10-minimal@sha256:61a5d87b6ef31f1db8ac1a6f24fe99bc90e93ecc1234c56a61fc5caf980d8a3b
 ARG TARGETARCH
 COPY dist/ /tmp/pkgs/
 RUN case "$TARGETARCH" in amd64) a=x86_64 ;; arm64) a=aarch64 ;; *) exit 1 ;; esac \

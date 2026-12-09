@@ -67,7 +67,7 @@ jobs:
       fail-fast: false
       matrix:
         token: [softhsm, kryoptic, nss]
-        suite: [keys, tls, system]
+        suite: [keys, tls, system, edge]
     steps:
       - run: dnf -y -q install epel-release
       - run: >-

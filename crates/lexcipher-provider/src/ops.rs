@@ -658,6 +658,12 @@ checked!(digest_sign, Out6, OSSL_FUNC_SIGNATURE_DIGEST_SIGN, Dir::Sign, (a: *mut
 checked!(verify_recover, Out6, OSSL_FUNC_SIGNATURE_VERIFY_RECOVER, Dir::Verify, (a: *mut u8, b: *mut usize, c: usize, d: *const u8, e: usize));
 checked!(verify, In5, OSSL_FUNC_SIGNATURE_VERIFY, Dir::Verify, (a: *const u8, b: usize, c: *const u8, d: usize));
 checked!(digest_verify, In5, OSSL_FUNC_SIGNATURE_DIGEST_VERIFY, Dir::Verify, (a: *const u8, b: usize, c: *const u8, d: usize));
+// Updates are checked too: a token (pkcs11-provider) starts its PKCS#11 operation on the
+// first update, and an operation refused only at final would stay active in the token
+// session, breaking the next operation on that key. Refusing here, before the backend
+// sees any data, never starts it.
+checked!(digest_sign_update, In3, OSSL_FUNC_SIGNATURE_DIGEST_SIGN_UPDATE, Dir::Sign, (a: *const u8, b: usize));
+checked!(digest_verify_update, In3, OSSL_FUNC_SIGNATURE_DIGEST_VERIFY_UPDATE, Dir::Verify, (a: *const u8, b: usize));
 checked!(digest_sign_final, Out4, OSSL_FUNC_SIGNATURE_DIGEST_SIGN_FINAL, Dir::Sign, (a: *mut u8, b: *mut usize, c: usize));
 checked!(digest_verify_final, In3, OSSL_FUNC_SIGNATURE_DIGEST_VERIFY_FINAL, Dir::Verify, (a: *const u8, b: usize));
 
@@ -681,6 +687,34 @@ unsafe extern "C" fn sign_message_final(
         unsafe { f(ctx, a, b, c) }
     })
 }
+
+macro_rules! checked_opt {
+    ($name:ident, $id:expr, $dir:expr) => {
+        unsafe extern "C" fn $name(ctx: *mut c_void, a: *const u8, b: usize) -> c_int {
+            ffi_guard(0, || {
+                let Some(id) = $id else { return 0 };
+                let Some((f, i, s)) = backend::<In3>(ctx, id) else {
+                    return 0;
+                };
+                if !check_sig(ctx, &i, s, $dir) {
+                    return 0;
+                }
+                // SAFETY: forward.
+                unsafe { f(ctx, a, b) }
+            })
+        }
+    };
+}
+checked_opt!(
+    sign_message_update,
+    OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_UPDATE,
+    Dir::Sign
+);
+checked_opt!(
+    verify_message_update,
+    OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_UPDATE,
+    Dir::Verify
+);
 
 unsafe extern "C" fn verify_message_final(ctx: *mut c_void) -> c_int {
     ffi_guard(0, || {
@@ -1149,6 +1183,18 @@ pub(crate) fn wrap(
                     _ if is(OSSL_FUNC_SIGNATURE_VERIFY) => dispatch_fn!(id, verify as In5),
                     _ if is(OSSL_FUNC_SIGNATURE_DIGEST_VERIFY) => {
                         dispatch_fn!(id, digest_verify as In5)
+                    }
+                    _ if is(OSSL_FUNC_SIGNATURE_DIGEST_SIGN_UPDATE) => {
+                        dispatch_fn!(id, digest_sign_update as In3)
+                    }
+                    _ if is(OSSL_FUNC_SIGNATURE_DIGEST_VERIFY_UPDATE) => {
+                        dispatch_fn!(id, digest_verify_update as In3)
+                    }
+                    _ if opt(OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_UPDATE) => {
+                        dispatch_fn!(id, sign_message_update as In3)
+                    }
+                    _ if opt(OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_UPDATE) => {
+                        dispatch_fn!(id, verify_message_update as In3)
                     }
                     _ if is(OSSL_FUNC_SIGNATURE_DIGEST_SIGN_FINAL) => {
                         dispatch_fn!(id, digest_sign_final as Out4)

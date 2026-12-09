@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Token keys policed by lexcipher (`hsm = hsm:pkcs11`, provider `lexcipher-pkcs11`).
-#   tests/integration/hsm.sh <softhsm|kryoptic|nss> [keys|tls|system|all]
+#   tests/integration/hsm.sh <softhsm|kryoptic|nss> [keys|tls|system|edge|all]
 # Needs pkcs11-provider (OpenSSL >= 3.2) and the token: softhsm + opensc, kryoptic + opensc,
 # or nss-softokn + nss-tools. Token keys are created through raw pkcs11 without lexcipher;
 # every check after that runs with lexcipher + lexcipher-pkcs11 + guard and no raw pkcs11.
 #   keys    sign / verify / decrypt / derive / keygen on token keys against the policy
 #   tls     TLS 1.3 / 1.2 servers and mTLS clients whose keys live on the token
 #   system  generated config, bad PIN / module, guard, policy signing with a token key
+#   edge    threads, fork, many / recycled library contexts, sticky token sessions, other
+#           policies (fips backend, audit mode, table denies, default deny), odd inputs
 set -u
-TOKEN=${1:?usage: hsm.sh <softhsm|kryoptic|nss> [keys|tls|system|all]}
+TOKEN=${1:?usage: hsm.sh <softhsm|kryoptic|nss> [keys|tls|system|edge|all]}
 SUITE=${2:-all}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 WORK=$(mktemp -d); trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$WORK"' EXIT
@@ -253,10 +255,95 @@ suite_system() {
   no   "token keys are not visible to signing without the opt-in" env -u LEXCIPHERCTL_OPENSSL_CONF "$CTL" anchor "${U}ec384;type=private"
 }
 
+# policy <name> <filter>: profile.yaml | filter → $WORK/<name>.bin + <name>.cnf (generated)
+policy() {
+  local n=$1; shift
+  "$@" < "$WORK/profile.yaml" > "$WORK/$n.yaml" || return 1
+  "$CTL" build "$WORK/$n.yaml" --out "$WORK/$n.bin" --sign-key "$ROOT/tests/keys/TEST-ONLY-policy-signing.pem" >"$WORK/$n.log" 2>&1 \
+    || { cat "$WORK/$n.log"; return 1; }
+  "$CTL" gen openssl-cnf "$WORK/$n.yaml" --module "$MODULE" --pkcs11-module "$P11MOD" \
+    ${INITARGS:+--pkcs11-init-args "$INITARGS"} --pkcs11-pin-file "$WORK/pin" ${GENX:-} > "$WORK/$n.cnf" 2>"$WORK/$n.gen"
+}
+with() { local n=$1; shift; env OPENSSL_CONF="$WORK/$n.cnf" LEXCIPHER_TEST_POLICY_PATH="$WORK/$n.bin" "$@"; }
+
+suite_edge() {
+  echo "-- edge"
+  cc -O1 -Wall -Werror -o "$WORK/edge" "$ROOT/tests/integration/hsm_edge.c" -lcrypto -lpthread \
+    || { echo "FAIL  cannot build hsm_edge.c"; fail=$((fail+1)); return; }
+  local EC="${U}ec384;type=private" W="${U}rsa2048;type=private"
+  # Concurrency and process / context lifecycle (hsm_edge.c).
+  ok   "same key: allowed after denied stays allowed (no stuck token operation)" "$WORK/edge" sticky "$EC"
+  ok   "8 threads x (allowed + 2 denied) signatures on token keys"              "$WORK/edge" threads "$EC" "$W" 8
+  ok   "fork: parent and child sign, policy holds in both"                      "$WORK/edge" fork "$EC"
+  ok   "40 x new libctx + config + sign + free"                                  "$WORK/edge" ctxloop "$WORK/lex.cnf" "$EC" "$W" 40
+  ok   "40 x libctx cycles with the module unloaded in between"                  env OPENSSL_CONF=/dev/null "$WORK/edge" ctxloop "$WORK/lex.cnf" "$EC" "$W" 40
+  ok   "12 libctxs at once: usable or failed closed, never a bypass"             "$WORK/edge" ctxmany "$WORK/lex.cnf" "$EC" "$W" 12
+  ok   "8 processes signing in parallel" sh -c "for i in 1 2 3 4 5 6 7 8; do openssl dgst -sha384 -sign '$EC' -out '$WORK/par\$i' '$WORK/msg' & done; f=0; for j in \$(jobs -p); do wait \$j || f=1; done; exit \$f"
+  # Inputs.
+  ok   "URI without type= picks the private key"                                 SIGN -sha384 -sign "${U}ec384"
+  : > "$WORK/empty"
+  # pkcs11-provider 1.0 cannot sign an empty message with some tokens (final without
+  # update): lexcipher must neither hide nor add a failure.
+  env OPENSSL_CONF="$WORK/raw.cnf" openssl dgst -sha384 -sign "$EC" -out "$WORK/sig" "$WORK/empty" >/dev/null 2>&1; local raw=$?
+  run openssl dgst -sha384 -sign "$EC" -out "$WORK/sig" "$WORK/empty"
+  report "$([ $? = $raw ] && echo 1)" "empty message: same result as raw pkcs11 (rc $raw)"
+  head -c 8388608 /dev/zero > "$WORK/big"
+  ok   "8 MiB message (many updates)"                                            openssl dgst -sha384 -sign "$EC" -out "$WORK/sig" "$WORK/big"
+  ok   "  … verifies in plain OpenSSL"                                           env OPENSSL_CONF=/dev/null openssl dgst -sha384 -verify "$WORK/ec384.pub" -signature "$WORK/sig" "$WORK/big"
+  deny KeyTooSmall "8 MiB message with the RSA-2048 key"                         openssl dgst -sha256 -sign "$W" -out "$WORK/sig" "$WORK/big"
+  run openssl pkey -in "$EC" -out "$WORK/priv.pem"
+  report "$(! grep -q 'PRIVATE KEY' "$WORK/priv.pem" 2>/dev/null && echo 1)" "token private key is never written out as PEM"
+  printf %s $PIN > "$WORK/pin-nonl"; gen "$P11MOD" "$WORK/pin-nonl" > "$WORK/nonl.cnf"
+  ok   "PIN file without a trailing newline"                                     env OPENSSL_CONF="$WORK/nonl.cnf" openssl dgst -sha384 -sign "$EC" -out "$WORK/sig" "$WORK/msg"
+  # Configuration shapes.
+  awk '/^\[provider_sect\]/ { print; getline a; getline b; getline c; print c; print a; print b; next } { print }' "$WORK/lex.cnf" > "$WORK/order.cnf"
+  ok   "lexcipher-pkcs11 listed before lexcipher"                                sh -c "grep -A1 '^\[provider_sect\]' '$WORK/order.cnf' | grep -q '^lexcipher-pkcs11'"
+  ok   "  … token key still signs"                                               env OPENSSL_CONF="$WORK/order.cnf" openssl dgst -sha384 -sign "$EC" -out "$WORK/sig" "$WORK/msg"
+  deny KeyTooSmall "  … RSA-2048 still denied"                                   env OPENSSL_CONF="$WORK/order.cnf" openssl dgst -sha256 -sign "$W" -out "$WORK/sig" "$WORK/msg"
+  grep -v '^lexcipher = lexcipher_sect$' "$WORK/lex.cnf" > "$WORK/nomain.cnf"
+  no   "lexcipher-pkcs11 without the main load: RSA-2048 never signs"            env OPENSSL_CONF="$WORK/nomain.cnf" openssl dgst -sha256 -sign "$W" -out "$WORK/sig" "$WORK/msg"
+  no   "  … and no software digest appears from it"                              sh -c "OPENSSL_CONF='$WORK/nomain.cnf' openssl dgst -md5 '$WORK/msg'"
+  # Other policies.
+  policy audit sed 's/sign:   { min_bits: 3072, paddings: \[pss\], mode: enforce }/sign:   { min_bits: 3072, paddings: [pss], mode: audit }/' || fail=$((fail+1))
+  run with audit openssl dgst -sha256 -sign "$W" -sigopt rsa_padding_mode:pss -out "$WORK/sig" "$WORK/msg"
+  report "$([ $? = 0 ] && grep -q '"decision":"audit_pass","rule":"rsa.sign".*"prov":"lexcipher-pkcs11"' "$WORK/out" && echo 1)" "audit-mode rule: RSA-2048 token key signs and is logged with prov"
+  policy noecdsa sed -e 's/^      deny: \[TEST-RAND\]$/      deny: [TEST-RAND]\n    signatures:\n      deny: [ECDSA]/' \
+    -e 's/, ecdsa_secp384r1_sha384, ecdsa_secp256r1_sha256//' -e 's/ECDHE-ECDSA-AES256-GCM-SHA384, //' || fail=$((fail+1))
+  no   "signatures table denies ECDSA: token EC key cannot sign"                 with noecdsa openssl dgst -sha384 -sign "$EC" -out "$WORK/sig" "$WORK/msg"
+  ok   "  … RSA-3072 token key still signs"                                      with noecdsa openssl dgst -sha256 -sign "${U}rsa3072;type=private" -sigopt rsa_padding_mode:pss -out "$WORK/sig" "$WORK/msg"
+  policy norsa sed 's/^      deny: \[TEST-RAND\]$/      deny: [TEST-RAND]\n    keymgmt:\n      deny: [RSA]/' || fail=$((fail+1))
+  no   "keymgmt table denies RSA: token RSA key unusable"                        with norsa openssl dgst -sha256 -sign "${U}rsa3072;type=private" -sigopt rsa_padding_mode:pss -out "$WORK/sig" "$WORK/msg"
+  ok   "  … token EC key unaffected"                                             with norsa openssl dgst -sha384 -sign "$EC" -out "$WORK/sig" "$WORK/msg"
+  # Default deny (examples/strict.yaml): pkcs11's algorithm names must resolve in the registry.
+  "$CTL" build "$ROOT/examples/strict.yaml" --out "$WORK/strict.bin" --sign-key "$ROOT/tests/keys/TEST-ONLY-policy-signing.pem" >/dev/null 2>&1 \
+    && "$CTL" gen openssl-cnf "$ROOT/examples/strict.yaml" --module "$MODULE" --pkcs11-module "$P11MOD" \
+         ${INITARGS:+--pkcs11-init-args "$INITARGS"} --pkcs11-pin-file "$WORK/pin" > "$WORK/strict.cnf" 2>/dev/null
+  ok   "default deny (strict): token P-384 + SHA-384 signs"                      with strict openssl dgst -sha384 -sign "$EC" -out "$WORK/sig" "$WORK/msg"
+  ok   "default deny (strict): token P-521 signs (allowed curve there)"          with strict openssl dgst -sha512 -sign "${U}ec521;type=private" -out "$WORK/sig" "$WORK/msg"
+  deny KeyTooSmall "default deny (strict): RSA-2048 token key"                   with strict openssl dgst -sha256 -sign "$W" -out "$WORK/sig" "$WORK/msg"
+  ok   "default deny (strict): token keys listed by the store"                   sh -c "OPENSSL_CONF='$WORK/strict.cnf' LEXCIPHER_TEST_POLICY_PATH='$WORK/strict.bin' openssl storeutl -keys '${U}ec384' | grep -q Pkey"
+  run sh -c "echo s | OPENSSL_CONF=/dev/null openssl pkeyutl -encrypt -pubin -inkey '$WORK/rsa3072.pub' -out '$WORK/ct1'"
+  deny PaddingNotAllowed "default deny (strict): PKCS#1 v1.5 decrypt on the token (oaep only)" with strict openssl pkeyutl -decrypt -inkey "${U}rsa3072;type=private" -in "$WORK/ct1"
+  # FIPS backend (software side from fips.so; the token is unchanged).
+  if [ -e "$(openssl version -m | sed 's/.*"\(.*\)"/\1/')/fips.so" ]; then
+    policy fipsno sed 's/^backend: default /backend: fips    /' || fail=$((fail+1))
+    ok   "fips backend without --pkcs11-assume-fips: gen warns"                  grep -q 'pkcs11-assume-fips' "$WORK/fipsno.gen"
+    no   "  … and token keys are unreachable (fail closed)"                      with fipsno openssl dgst -sha256 -sign "$W" -out "$WORK/sig" "$WORK/msg"
+    GENX=--pkcs11-assume-fips policy fips sed 's/^backend: default /backend: fips    /' || fail=$((fail+1))
+    ok   "fips backend: generated config uses backend:fips for both loads"       sh -c "[ \$(grep -c '^backend = backend:fips$' '$WORK/fips.cnf') = 2 ]"
+    ok   "  … and states assume-fips for the token"                              grep -q '^pkcs11-module-assume-fips = true$' "$WORK/fips.cnf"
+    ok   "fips backend: token P-384 signs"                                       with fips openssl dgst -sha384 -sign "$EC" -out "$WORK/sig" "$WORK/msg"
+    deny KeyTooSmall "fips backend: RSA-2048 token key"                          with fips openssl dgst -sha256 -sign "$W" -out "$WORK/sig" "$WORK/msg"
+    ok   "fips backend: software SHA-256"                                        with fips openssl dgst -sha256 "$WORK/msg"
+  else
+    echo "SKIP  fips backend: fips.so not installed"
+  fi
+}
+
 echo "== lexcipher-pkcs11 on $TOKEN, $(openssl version) =="
 case $SUITE in
-  keys) suite_keys ;; tls) suite_tls ;; system) suite_system ;;
-  all) suite_keys; suite_tls; suite_system ;;
+  keys) suite_keys ;; tls) suite_tls ;; system) suite_system ;; edge) suite_edge ;;
+  all) suite_keys; suite_tls; suite_system; suite_edge ;;
   *) echo "unknown suite '$SUITE'"; exit 2 ;;
 esac
 echo "== hsm $TOKEN/$SUITE: $pass passed, $fail failed =="

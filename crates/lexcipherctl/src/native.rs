@@ -34,6 +34,18 @@ pub struct Pkcs11<'a> {
     pub init_args: Option<&'a str>,
     /// File holding the token PIN (`pkcs11-module-token-pin = file:…`).
     pub pin_file: Option<&'a str>,
+    /// `pkcs11-module-assume-fips = true`: the admin states the token is FIPS-validated.
+    /// Needed with the fips backend: `fips=yes` in `default_properties` otherwise hides
+    /// every token operation (the keys become unreachable).
+    pub assume_fips: bool,
+}
+
+/// Warning for a configuration whose token keys would be unreachable.
+pub fn pkcs11_warning(p: &Profile, o: &Opts) -> Option<&'static str> {
+    (fips(p) && o.pkcs11.is_some_and(|k| !k.assume_fips)).then_some(
+        "backend fips: token keys are unreachable unless the token is FIPS-validated and \
+         --pkcs11-assume-fips is given (default_properties has fips=yes)",
+    )
 }
 
 /// Provider name of the second lexcipher load that serves token keys.
@@ -105,6 +117,9 @@ hsm = hsm:pkcs11
         }
         if let Some(f) = k.pin_file {
             s += &format!("pkcs11-module-token-pin = file:{f}\n");
+        }
+        if k.assume_fips {
+            s += "# The token is FIPS-validated (stated by the admin): its operations get fips=yes.\npkcs11-module-assume-fips = true\n";
         }
         s += "activate = 1\n";
     }
@@ -470,6 +485,7 @@ mod tests {
             module_path: Some("/usr/lib64/pkcs11/libsofthsm2.so"),
             init_args: None,
             pin_file: Some("/etc/lexcipher/token.pin"),
+            assume_fips: false,
         };
         let s = openssl_cnf(&p, &opts(Some(k))).unwrap();
         assert!(s.contains("[provider_sect]\nlexcipher = lexcipher_sect\nlexcipher_guard = lexcipher_guard_sect\nlexcipher-pkcs11 = lexcipher_pkcs11_sect\n"), "{s}");
@@ -483,6 +499,29 @@ mod tests {
         );
         // Raw pkcs11 is never activated by the generated file.
         assert!(!s.lines().any(|l| l.starts_with("pkcs11 =")), "{s}");
+    }
+
+    #[test]
+    fn fips_backend_needs_assume_fips() {
+        let dev = crate::schema::parse(DEV).unwrap();
+        let fipsp =
+            crate::schema::parse(&DEV.replacen("backend: default", "backend: fips", 1)).unwrap();
+        let k = Pkcs11::default();
+        assert!(pkcs11_warning(&dev, &opts(Some(k))).is_none());
+        assert!(pkcs11_warning(&fipsp, &opts(None)).is_none());
+        assert!(pkcs11_warning(&fipsp, &opts(Some(k))).is_some());
+        let k = Pkcs11 {
+            assume_fips: true,
+            ..k
+        };
+        assert!(pkcs11_warning(&fipsp, &opts(Some(k))).is_none());
+        let s = openssl_cnf(&fipsp, &opts(Some(k))).unwrap();
+        assert!(s.contains("\npkcs11-module-assume-fips = true\n"), "{s}");
+        assert!(
+            !openssl_cnf(&dev, &opts(Some(Pkcs11::default())))
+                .unwrap()
+                .contains("assume-fips")
+        );
     }
 
     #[test]

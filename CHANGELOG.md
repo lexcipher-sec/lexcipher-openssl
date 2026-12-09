@@ -24,6 +24,20 @@ schema and the CLI may change in minor releases.
 - `tests/integration/hsm.sh` (SoftHSM, Kryoptic, NSS softokn × keys / TLS / system) and a
   9-job CI matrix.
 
+- `--pkcs11-assume-fips` (writes `pkcs11-module-assume-fips = true`): with the `fips`
+  backend, `default_properties` carries `fips=yes`, which hides every token operation
+  unless the admin states the token is FIPS-validated. `gen` warns when it is missing.
+- `hsm.sh edge` (3 more CI jobs): threads, fork, recycled and concurrent library
+  contexts, sticky token sessions, empty / 8 MiB messages, section order, audit mode,
+  table denies, default deny (`strict`), fips backend.
+
+### Fixed
+
+- Signature `digest_sign_update` / `digest_verify_update` (and the 3.4+ message
+  updates) are checked against the policy, not only `final`. A token starts its PKCS#11
+  operation on the first update; refusing only at `final` left it active in the token
+  session, and the next, allowed, signature with that key failed.
+
 ### Changed
 
 - **lexcipher-guard no longer allows raw `pkcs11`**: loading it from code, by module path,

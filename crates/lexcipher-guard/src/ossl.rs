@@ -173,6 +173,11 @@ pub(crate) fn is_forbidden_builtin(reported: &str) -> bool {
         .any(|s| reported.contains(s))
 }
 
+/// pkcs11-provider loaded directly (not wrapped by `lexcipher-pkcs11`).
+pub(crate) fn is_raw_pkcs11(reported: &str) -> bool {
+    reported == "PKCS#11 Provider"
+}
+
 /// The lexcipher provider's reported name (`OSSL_PROV_PARAM_NAME`).
 pub(crate) fn is_lexcipher(reported: &str) -> bool {
     reported == "lexcipher crypto policy provider"

@@ -7,6 +7,32 @@ schema and the CLI may change in minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- PKCS#11 token keys under the policy: the provider can be loaded a second time with
+  `hsm = hsm:pkcs11` (provider name `lexcipher-pkcs11`). It loads pkcs11-provider into its
+  own inner library context (OpenSSL >= 3.2) and wraps its signature, asym-cipher,
+  key-exchange, KEM, keymgmt and store operations, so key size, padding, digest and curve
+  rules apply to keys that never leave the token. Token digests and RNG are never
+  exported; `pkcs11-module-block-operations = digest` and `load-behavior = early` are
+  always set.
+- `lexcipherctl gen` / `apply`: `--pkcs11 [--pkcs11-module P] [--pkcs11-init-args S]
+  [--pkcs11-pin-file P]` writes the `lexcipher-pkcs11` section (PIN as `file:`).
+- `LEXCIPHERCTL_OPENSSL_CONF`: lets `lexcipherctl build --sign-key 'pkcs11:…'` and
+  `anchor` use a policy-signing key held in a token.
+- Audit events raised for token keys carry `"prov":"lexcipher-pkcs11"`.
+- `tests/integration/hsm.sh` (SoftHSM, Kryoptic, NSS softokn × keys / TLS / system) and a
+  9-job CI matrix.
+
+### Changed
+
+- **lexcipher-guard no longer allows raw `pkcs11`**: loading it from code, by module path,
+  or activating it through a configuration the application loads is refused like
+  `default`. Token keys go through `lexcipher-pkcs11`; a host that needs raw pkcs11 lists
+  `pkcs11` in `/etc/lexcipher/providers.allow`.
+- The EL drop-in now sets `activate = 0` in `[pkcs11_sect]`: the pkcs11-provider package
+  activates raw pkcs11 by default, which let token keys bypass the policy.
+
 ## [0.3.1] - 2026-12-09
 
 ### Added

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # lexcipher next to the pkcs11 provider (SoftHSM token).
 #   tests/integration/pkcs11.sh        (needs softhsm, opensc, pkcs11-provider; see tests/containers/el10)
+# Raw pkcs11 next to lexcipher (what `lexcipher-pkcs11` replaces; see hsm.sh).
 # Questions answered:
 #   1. With pkcs11 active, do generic fetches still land on lexcipher (denied stays denied)?
 #   2. Do operations on HSM keys still route to pkcs11 and work?

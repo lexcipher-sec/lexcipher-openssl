@@ -50,7 +50,29 @@ fn class_of(op: c_int) -> Option<AlgClass> {
 /// the parent context needs no `base` (which exports MD5/SHA-1 from OpenSSL 3.6 on).
 /// With `fips` (no encoders in fips.so) the parent still activates `base` until the
 /// inner-`base` trampolines exist.
-fn exported_ops(backend: Backend) -> Vec<c_int> {
+///
+/// An `hsm` load (pkcs11-provider) exports everything a token key needs, including its
+/// STORE (`pkcs11:` URIs) and its URI-PEM encoder/decoder, but never DIGEST (a digest the
+/// policy denies must not come from the token, ADR-0027) or RAND (nothing needs the token's
+/// RNG, and it would compete with the backend's DRBG chain).
+fn exported_ops(backend: Backend, hsm: bool) -> Vec<c_int> {
+    if hsm {
+        let mut v = vec![
+            OSSL_OP_CIPHER,
+            OSSL_OP_MAC,
+            OSSL_OP_KDF,
+            OSSL_OP_KEYMGMT,
+            OSSL_OP_KEYEXCH,
+            OSSL_OP_SIGNATURE,
+            OSSL_OP_ASYM_CIPHER,
+            OSSL_OP_KEM,
+            OSSL_OP_ENCODER,
+            OSSL_OP_DECODER,
+            OSSL_OP_STORE,
+        ];
+        v.extend(OSSL_OP_SKEYMGMT);
+        return v;
+    }
     let mut v = vec![
         OSSL_OP_DIGEST,
         OSSL_OP_CIPHER,
@@ -76,11 +98,13 @@ pub(crate) fn build_all(
     inner_prov: *mut OSSL_PROVIDER,
     policy: &Payload,
     backend: Backend,
+    hsm: bool,
 ) -> Result<Vec<OpTable>, String> {
     let keys = key_inspectors(inner_prov);
-    exported_ops(backend)
+    let prov = if hsm { HSM_NAME } else { NAME };
+    exported_ops(backend, hsm)
         .into_iter()
-        .map(|op| build_one(inner_prov, op, policy, keys))
+        .map(|op| build_one(inner_prov, op, policy, keys, prov))
         .collect()
 }
 
@@ -125,6 +149,7 @@ fn build_one(
     op: c_int,
     policy: &Payload,
     keys: ops::KeyInspectors,
+    prov: &str,
 ) -> Result<OpTable, String> {
     let mut no_cache = 0;
     // SAFETY: inner_prov is loaded; returns a static/terminated array or NULL.
@@ -158,13 +183,16 @@ fn build_one(
             if mode == AlgMode::Deny {
                 continue;
             }
-            let props = rewrite_props(if alg.property_definition.is_null() {
-                ""
-            } else {
-                CStr::from_ptr(alg.property_definition)
-                    .to_str()
-                    .unwrap_or("")
-            });
+            let props = rewrite_props_as(
+                if alg.property_definition.is_null() {
+                    ""
+                } else {
+                    CStr::from_ptr(alg.property_definition)
+                        .to_str()
+                        .unwrap_or("")
+                },
+                prov,
+            );
             let mut out = alg;
             out.property_definition = props.as_ptr();
             t._props.push(props);
@@ -211,10 +239,18 @@ fn build_one(
     Ok(t)
 }
 
+/// `provider=` of what we export from a software backend.
+pub(crate) const NAME: &str = "lexcipher";
+/// `provider=` of what we export from pkcs11-provider. Distinct from [`NAME`], so the
+/// generated `default_properties = ?provider=lexcipher` never prefers a token algorithm for
+/// a software key or a fetch by name (e.g. generating a key in the token by accident).
+pub(crate) const HSM_NAME: &str = "lexcipher-pkcs11";
+
 /// `provider=default,fips=no` → `provider=lexcipher,fips=no`. Other properties (incl.
 /// `fips=yes`) are preserved so FIPS-mode property queries still match.
+#[cfg(test)]
 fn rewrite_props(inner: &str) -> CString {
-    rewrite_props_as(inner, "lexcipher")
+    rewrite_props_as(inner, NAME)
 }
 
 /// Same, for any provider name (`lexcipher-inner`).
@@ -230,7 +266,33 @@ pub(crate) fn rewrite_props_as(inner: &str, prov: &str) -> CString {
 
 #[cfg(test)]
 mod tests {
-    use super::rewrite_props;
+    use super::*;
+
+    #[test]
+    fn pkcs11_load_exports_no_digest_or_rand() {
+        for b in [Backend::Default, Backend::Fips] {
+            let ops = exported_ops(b, true);
+            assert!(!ops.contains(&OSSL_OP_DIGEST) && !ops.contains(&OSSL_OP_RAND));
+            for op in [
+                OSSL_OP_SIGNATURE,
+                OSSL_OP_KEYMGMT,
+                OSSL_OP_STORE,
+                OSSL_OP_ASYM_CIPHER,
+                OSSL_OP_KEYEXCH,
+            ] {
+                assert!(ops.contains(&op), "{op}");
+            }
+            let soft = exported_ops(b, false);
+            assert!(soft.contains(&OSSL_OP_DIGEST) && soft.contains(&OSSL_OP_RAND));
+        }
+        assert_eq!(
+            rewrite_props_as("provider=pkcs11", HSM_NAME)
+                .to_str()
+                .unwrap(),
+            "provider=lexcipher-pkcs11"
+        );
+    }
+
     #[test]
     fn props() {
         assert_eq!(

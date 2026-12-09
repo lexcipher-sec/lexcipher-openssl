@@ -129,6 +129,7 @@ pub unsafe extern "C" fn OSSL_provider_init(
                 let ver = format!("openssl-{}.{}", v.0, v.1);
                 audit::event(
                     &st.policy,
+                    st.hsm,
                     "load",
                     &ver,
                     audit::Decision::Loaded,
@@ -178,7 +179,7 @@ unsafe extern "C" fn lexcipher_gettable_params(_provctx: *mut c_void) -> *const 
     GETTABLE.0.as_ptr()
 }
 
-unsafe extern "C" fn lexcipher_get_params(_provctx: *mut c_void, params: *mut OSSL_PARAM) -> c_int {
+unsafe extern "C" fn lexcipher_get_params(provctx: *mut c_void, params: *mut OSSL_PARAM) -> c_int {
     ffi_guard(0, || {
         let set = |key: &core::ffi::CStr, v: &'static core::ffi::CStr| {
             // SAFETY: `params` is a terminated array from the core; locate/set validate types.
@@ -187,7 +188,13 @@ unsafe extern "C" fn lexcipher_get_params(_provctx: *mut c_void, params: *mut OS
                 !p.is_null() && OSSL_PARAM_set_utf8_ptr(p, v.as_ptr()) == 0
             }
         };
-        if set(OSSL_PROV_PARAM_NAME, c"lexcipher crypto policy provider")
+        let hsm = state::with_state(provctx, |s| s.hsm).unwrap_or(false);
+        let name = if hsm {
+            c"lexcipher crypto policy provider (pkcs11 keys)"
+        } else {
+            c"lexcipher crypto policy provider"
+        };
+        if set(OSSL_PROV_PARAM_NAME, name)
             || set(OSSL_PROV_PARAM_VERSION, VERSION)
             || set(OSSL_PROV_PARAM_BUILDINFO, BUILDINFO)
         {
@@ -234,6 +241,12 @@ unsafe extern "C" fn lexcipher_get_capabilities(
 ) -> c_int {
     ffi_guard(0, || {
         state::with_state(provctx, |s| {
+            // TLS groups and sigalgs come from the software backend load. A token load
+            // advertises none: libssl would otherwise also see pkcs11's static list (it
+            // includes ffdhe groups although pkcs11 has no DH) and fetch from it by name.
+            if s.hsm {
+                return 1;
+            }
             let tls = &s.policy.tls;
             let mode = RuleMode::from_u8(tls.mode).unwrap_or(RuleMode::Enforce);
             // SAFETY: NUL-terminated capability name from libssl.
@@ -338,6 +351,7 @@ unsafe extern "C" fn cap_filter(params: *const OSSL_PARAM, arg: *mut c_void) -> 
             };
             audit::event(
                 f.policy,
+                false, // the pkcs11 load advertises no TLS capabilities
                 "tls-capability",
                 n,
                 decision,

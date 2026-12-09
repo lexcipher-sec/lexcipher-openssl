@@ -272,7 +272,7 @@ unsafe extern "C" fn gen_gen(
             } else {
                 st.policy.eval_rsa(RsaOp::Keygen, &facts)
             };
-            audit::verdict(&st.policy, "keygen", s.kind.name(), rule, &v);
+            audit::verdict(&st.policy, st.hsm, "keygen", s.kind.name(), rule, &v);
             (v, st.policy.profile_id().to_owned())
         });
         match verdict {

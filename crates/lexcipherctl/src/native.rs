@@ -202,7 +202,7 @@ pub const EL_PKCS11_PKG_CONF: &str =
     "# Managed by lexcipherctl in place of the pkcs11-provider package's file, which
 # activates raw pkcs11 for every OpenSSL program. Raw pkcs11 runs token-key operations with
 # no policy; token keys are served by lexcipher-pkcs11 (`lexcipherctl apply --pkcs11`).
-# The original comes back with `lexcipherctl rollback`.
+# The original is kept next to this file as pkcs11-provider.conf.prev.
 [pkcs11_sect]
 activate = 0
 pkcs11-module-block-operations = digest

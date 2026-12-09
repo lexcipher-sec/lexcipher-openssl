@@ -62,6 +62,7 @@ jobs:
   hsm:
     name: hsm (${{ matrix.token }}, ${{ matrix.suite }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     container: almalinux:10@sha256:ccf217024b3d5e268cc208d1edb384a1edee6359370cf6ea1ecbc42254e57375
     strategy:
       fail-fast: false
@@ -86,6 +87,7 @@ jobs:
   hsm-debian:
     name: hsm debian13 (${{ matrix.token }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
     container: debian:trixie
     strategy:
       fail-fast: false

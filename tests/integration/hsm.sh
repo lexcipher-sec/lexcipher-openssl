@@ -244,7 +244,8 @@ suite_system() {
 
   # Guard: pinned to the lexcipher config whatever the program asks for.
   cc -O1 -Wall -o "$WORK/guard" "$ROOT/tests/integration/guard.c" -lcrypto || { echo "FAIL  cannot build guard.c"; fail=$((fail+1)); return; }
-  G() { env LD_PRELOAD="$GUARD" LEXCIPHER_TEST_GUARD_CONF="$WORK/lex.cnf" OPENSSL_CONF=/dev/null "$@"; }
+  # timeout: a hang under the guard must fail this check, not the whole job.
+  G() { timeout -k 5 120 env LD_PRELOAD="$GUARD" LEXCIPHER_TEST_GUARD_CONF="$WORK/lex.cnf" OPENSSL_CONF=/dev/null "$@"; }
   ok   "guard: token key signs through lexcipher-pkcs11" G openssl dgst -sha384 -sign "${U}ec384;type=private" -out "$WORK/sig" "$WORK/msg"
   deny KeyTooSmall "guard: RSA-2048 token key still denied" G openssl dgst -sha256 -sign "${U}rsa2048;type=private" -out "$WORK/sig" "$WORK/msg"
   run G openssl dgst -provider pkcs11 -sha256 -sign "${U}rsa2048;type=private" -out "$WORK/sig" "$WORK/msg"
@@ -253,7 +254,7 @@ suite_system() {
   report "$([ $? != 0 ] && grep -q 'provider not allowed by lexcipher-guard' "$WORK/out" && echo 1)" "guard: pkcs11 by module path refused"
   # Raw pkcs11 alone (raw.cnf also activates `default`, which the guard would name first).
   grep -v '^default = d$' "$WORK/raw.cnf" > "$WORK/rawonly.cnf"
-  env LD_PRELOAD="$GUARD" LEXCIPHER_TEST_GUARD_CONF="$WORK/lex.cnf" "$WORK/guard" conf "$WORK/rawonly.cnf" >"$WORK/out" 2>&1; local rc=$?
+  timeout -k 5 120 env LD_PRELOAD="$GUARD" LEXCIPHER_TEST_GUARD_CONF="$WORK/lex.cnf" "$WORK/guard" conf "$WORK/rawonly.cnf" >"$WORK/out" 2>&1; local rc=$?
   report "$([ $rc = 134 ] && grep -q "activated 'PKCS#11 Provider'" "$WORK/out" && echo 1)" "guard: a config that activates raw pkcs11 stops the process"
 
   # Policy signing with a token key (lexcipherctl → openssl CLI with LEXCIPHERCTL_OPENSSL_CONF).

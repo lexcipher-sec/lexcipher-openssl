@@ -21,6 +21,8 @@ schema and the CLI may change in minor releases.
 - `LEXCIPHERCTL_OPENSSL_CONF`: lets `lexcipherctl build --sign-key 'pkcs11:…'` and
   `anchor` use a policy-signing key held in a token.
 - Audit events raised for token keys carry `"prov":"lexcipher-pkcs11"`.
+- [docs/pkcs11.md](docs/pkcs11.md): how token keys are policed, the options, Enterprise Linux
+  (package file takeover, rollback), limits and what the tests cover.
 - `tests/integration/hsm.sh` (SoftHSM, Kryoptic, NSS softokn × keys / TLS / system) and a
   9-job CI matrix.
 

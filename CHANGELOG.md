@@ -42,6 +42,15 @@ schema and the CLI may change in minor releases.
 
 ### Fixed
 
+- lexcipher-guard on Debian / Ubuntu: their libcrypto calls its own exported functions
+  through the PLT, so the guard also caught libcrypto calling itself. Loading the
+  provider spun forever (its inner library context was seeded with the lexcipher
+  configuration, which loaded the provider into it again, and so on), and the guard
+  refused the `default` provider it loads to check the policy signature, so every
+  legacy API was disabled. Hooks reached while the guard is doing its own work, or
+  while a provider builds its own context, now forward unchanged. New CI job: the guard
+  suite on Debian 13.
+
 - EL: the drop-in's `[pkcs11_sect] activate = 0` did not reliably switch off raw pkcs11.
   OpenSSL reads `/etc/pki/tls/openssl.d/` in directory order, not sorted, so when the
   pkcs11-provider package's `pkcs11-provider.conf` was read after `lexcipher.conf`, raw

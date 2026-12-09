@@ -33,6 +33,14 @@ schema and the CLI may change in minor releases.
 
 ### Fixed
 
+- EL: the drop-in's `[pkcs11_sect] activate = 0` did not reliably switch off raw pkcs11.
+  OpenSSL reads `/etc/pki/tls/openssl.d/` in directory order, not sorted, so when the
+  pkcs11-provider package's `pkcs11-provider.conf` was read after `lexcipher.conf`, raw
+  pkcs11 stayed active and token keys bypassed the policy. `apply` now takes that file over
+  while it exists (backup as `.prev`, restored by `rollback`, never deleted). After
+  installing, it fails and rolls back if raw pkcs11 is still active in the system
+  configuration.
+
 - Signature `digest_sign_update` / `digest_verify_update` (and the 3.4+ message
   updates) are checked against the policy, not only `final`. A token starts its PKCS#11
   operation on the first update; refusing only at `final` left it active in the token

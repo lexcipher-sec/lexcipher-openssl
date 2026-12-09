@@ -27,6 +27,12 @@ use std::process::{Command, Stdio};
 pub const POLICY_DIR: &str = "etc/lexcipher";
 const EL_DROPIN: &str = "etc/pki/tls/openssl.d/lexcipher.conf";
 const EL_PMOD: &str = "etc/crypto-policies/policies/modules/LEXCIPHER.pmod";
+/// The pkcs11-provider package's file. It activates raw pkcs11 for every OpenSSL program,
+/// and a drop-in cannot reliably override it: OpenSSL reads `openssl.d/` in directory
+/// order, so whichever file comes last wins. `apply` takes the file over while it exists
+/// (it is `%config(noreplace)`, so the package keeps the admin's version on upgrade) and
+/// `rollback` restores the package's original.
+const EL_PKCS11_PKG: &str = "etc/pki/tls/openssl.d/pkcs11-provider.conf";
 
 pub struct Opts<'a> {
     pub root: &'a Path,
@@ -69,6 +75,10 @@ impl Layout {
         if self.is_el() {
             v.push(self.p(EL_DROPIN));
             v.push(self.p(EL_PMOD));
+            let pkg = self.p(EL_PKCS11_PKG);
+            if pkg.exists() || prev(&pkg).exists() {
+                v.push(pkg);
+            }
         }
         v
     }
@@ -154,6 +164,33 @@ fn smoke(cnf: Option<&Path>) -> Result<(), String> {
     };
     run(&["dgst", "-sha256", "-propquery", "provider=lexcipher"])?;
     run(&["rand", "-hex", "8"])
+}
+
+/// Raw pkcs11-provider must not be active under `cnf` (None = system config): its token-key
+/// operations would bypass the policy.
+fn no_raw_pkcs11(cnf: Option<&Path>) -> Result<(), String> {
+    let mut c = Command::new(openssl());
+    c.args(["list", "-providers"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    match cnf {
+        Some(p) => c.env("OPENSSL_CONF", p),
+        None => c.env_remove("OPENSSL_CONF"),
+    };
+    let out = c.output().map_err(|e| format!("{}: {e}", openssl()))?;
+    if raw_pkcs11_listed(&String::from_utf8_lossy(&out.stdout)) {
+        return Err(
+            "raw pkcs11-provider is still active in the system configuration \
+                    (it bypasses the policy; something re-activates it after lexcipher's files)"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// `openssl list -providers` output names raw pkcs11-provider.
+fn raw_pkcs11_listed(list: &str) -> bool {
+    list.lines().any(|l| l.trim() == "name: PKCS#11 Provider")
 }
 
 struct Installed {
@@ -277,6 +314,12 @@ pub fn apply(profile: &Profile, policy_path: &str, o: &Opts) -> Result<(), Strin
             }
             files.push((l.p(EL_PMOD), pmod.into_bytes()));
         }
+        if l.p(EL_PKCS11_PKG).exists() {
+            files.push((
+                l.p(EL_PKCS11_PKG),
+                native::EL_PKCS11_PKG_CONF.as_bytes().to_vec(),
+            ));
+        }
     }
     for f in l.managed() {
         backup(&f)?;
@@ -301,7 +344,7 @@ pub fn apply(profile: &Profile, policy_path: &str, o: &Opts) -> Result<(), Strin
     // 5. post-check with the system configuration
     if o.smoke && l.live {
         let cnf = (!l.is_el()).then(|| l.cnf());
-        if let Err(e) = smoke(cnf.as_deref()) {
+        if let Err(e) = smoke(cnf.as_deref()).and_then(|()| no_raw_pkcs11(cnf.as_deref())) {
             let _ = restore(&l);
             if l.is_el() {
                 let _ = crypto_policies_set(false);
@@ -337,6 +380,10 @@ pub fn apply(profile: &Profile, policy_path: &str, o: &Opts) -> Result<(), Strin
 fn restore(l: &Layout) -> Result<(), String> {
     for f in l.managed() {
         let pv = prev(&f);
+        // A package-owned file without a backup was never touched by apply: never delete it.
+        if f.ends_with(EL_PKCS11_PKG) && !pv.exists() {
+            continue;
+        }
         match std::fs::read(&pv) {
             Ok(b) => {
                 let cur = std::fs::read(&f).ok();
@@ -545,6 +592,73 @@ crypto: {{}}
         status(&root).expect("status succeeds on v3");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn el_root(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("lexcipher-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("etc/pki/tls/openssl.d")).unwrap();
+        std::fs::create_dir_all(root.join("etc/crypto-policies/policies/modules")).unwrap();
+        std::fs::create_dir_all(root.join(POLICY_DIR)).unwrap();
+        root
+    }
+
+    const PKG: &str = "[provider_sect]\npkcs11 = pkcs11_sect\n\n[pkcs11_sect]\nactivate = 1\n";
+
+    #[test]
+    fn el_apply_takes_over_the_pkcs11_package_file_and_rollback_restores_it() {
+        let root = el_root("pkg");
+        let pkg = root.join(EL_PKCS11_PKG);
+        let opts = Opts {
+            root: &root,
+            module: native::DEFAULT_MODULE,
+            pkcs11: Some(native::Pkcs11::default()),
+            smoke: false,
+            allow_unsigned: true,
+        };
+        let put = |e: u64| {
+            let (prof, bin) = build_v3(e);
+            let src = root.join(format!("e{e}.bin"));
+            std::fs::write(&src, &bin).unwrap();
+            apply(&prof, src.to_str().unwrap(), &opts).unwrap();
+        };
+        // Epoch 5 without the package: nothing to take over, nothing created.
+        put(5);
+        assert!(!pkg.exists());
+        // The package gets installed, epoch 6 takes its file over.
+        std::fs::write(&pkg, PKG).unwrap();
+        put(6);
+        let now = std::fs::read_to_string(&pkg).unwrap();
+        assert_eq!(now, native::EL_PKCS11_PKG_CONF);
+        assert!(!now.contains("pkcs11 = pkcs11_sect") && now.contains("activate = 0"));
+        // Rollback to epoch 5 brings the package's original back.
+        rollback(&root).unwrap();
+        assert_eq!(std::fs::read_to_string(&pkg).unwrap(), PKG);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn el_restore_never_deletes_an_untouched_package_file() {
+        let root = el_root("pkgkeep");
+        let pkg = root.join(EL_PKCS11_PKG);
+        std::fs::write(&pkg, PKG).unwrap();
+        // State left by an older lexcipherctl: no backup of the package file.
+        let l = Layout {
+            root: root.clone(),
+            live: false,
+        };
+        assert!(l.managed().contains(&pkg));
+        restore(&l).unwrap();
+        assert_eq!(std::fs::read_to_string(&pkg).unwrap(), PKG);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn raw_pkcs11_detection() {
+        let raw = "Providers:\n  lexcipher\n    name: lexcipher crypto policy provider\n  pkcs11\n    name: PKCS#11 Provider\n    status: active\n";
+        assert!(raw_pkcs11_listed(raw));
+        let ours = "Providers:\n  lexcipher-pkcs11\n    name: lexcipher crypto policy provider (pkcs11 keys)\n";
+        assert!(!raw_pkcs11_listed(ours));
     }
 
     #[test]

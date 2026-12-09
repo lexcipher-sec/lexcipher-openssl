@@ -37,6 +37,7 @@ every operation, whether the policy allows it:
 | TLS capabilities | TLS groups and signature algorithms | Filtered from what the provider advertises to libssl |
 | TLS configuration | Protocol versions, cipher suites | Generated libssl / crypto-policies configuration |
 | X.509 chains | Certificate-chain signature digests (`x509.chain_signature`) | Enforced by `lexcipher-guard` (`X509_verify_cert`) without restricting handshake signatures |
+| PKCS#11 token keys | The same operation rules for keys held in an HSM or token | A second load, `lexcipher-pkcs11`, wraps pkcs11-provider ([docs/pkcs11.md](docs/pkcs11.md)) |
 
 Every rule can be `enforce` (refuse) or `audit` (allow and log), and every decision can
 be sent to `lexcipher-auditd`.

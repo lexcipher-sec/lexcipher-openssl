@@ -53,7 +53,7 @@ const USAGE: &str = "usage:
   lexcipherctl rollback [--root DIR]
   lexcipherctl status [--root DIR]
   lexcipherctl guard (enable|disable|status) [--root DIR] [--lib P]   # legacy-API guard via /etc/ld.so.preload
-  PKCS11 = --pkcs11 [--pkcs11-module P] [--pkcs11-init-args S] [--pkcs11-pin-file P] [--pkcs11-assume-fips]        # token keys via lexcipher-pkcs11";
+  PKCS11 = --pkcs11 [--pkcs11-module P] [--pkcs11-init-args S] [--pkcs11-pin-file P] [--pkcs11-assume-fips] [--pkcs11-quirks Q]        # token keys via lexcipher-pkcs11";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -148,7 +148,10 @@ fn generate(what: &str, path: &str, args: &[String]) -> Result<(), String> {
     }
     let text = match what {
         "openssl-cnf" => native::openssl_cnf(&p, &o)?,
-        "el-dropin" => native::el_dropin(&p, &o),
+        "el-dropin" => {
+            native::check_pkcs11(&o)?;
+            native::el_dropin(&p, &o)
+        }
         "pmod" => {
             let (t, warns) = native::pmod(&p)?;
             for w in warns {
@@ -162,15 +165,22 @@ fn generate(what: &str, path: &str, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// `--pkcs11 [--pkcs11-module P] [--pkcs11-init-args S] [--pkcs11-pin-file P] [--pkcs11-assume-fips]`; the sub-flags imply `--pkcs11`.
+/// `--pkcs11 [--pkcs11-module P] [--pkcs11-init-args S] [--pkcs11-pin-file P] [--pkcs11-assume-fips] [--pkcs11-quirks Q]`; the sub-flags imply `--pkcs11`.
 fn pkcs11_opts(args: &[String]) -> Option<native::Pkcs11<'_>> {
     let k = native::Pkcs11 {
         module_path: flag(args, "--pkcs11-module"),
         init_args: flag(args, "--pkcs11-init-args"),
         pin_file: flag(args, "--pkcs11-pin-file"),
         assume_fips: args.iter().any(|a| a == "--pkcs11-assume-fips"),
+        quirks: flag(args, "--pkcs11-quirks"),
     };
-    let any = k.module_path.or(k.init_args).or(k.pin_file).is_some() || k.assume_fips;
+    let any = k
+        .module_path
+        .or(k.init_args)
+        .or(k.pin_file)
+        .or(k.quirks)
+        .is_some()
+        || k.assume_fips;
     (any || args.iter().any(|a| a == "--pkcs11")).then_some(k)
 }
 

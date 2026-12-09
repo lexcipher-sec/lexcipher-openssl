@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
 # Token keys policed by lexcipher (`hsm = hsm:pkcs11`, provider `lexcipher-pkcs11`).
-#   tests/integration/hsm.sh <softhsm|kryoptic|nss> [keys|tls|system|edge|all]
+#   tests/integration/hsm.sh <softhsm|kryoptic|nss> [keys|tls|system|edge|rules|platform|all]
 # Needs pkcs11-provider (OpenSSL >= 3.2) and the token: softhsm + opensc, kryoptic + opensc,
 # or nss-softokn + nss-tools. Token keys are created through raw pkcs11 without lexcipher;
 # every check after that runs with lexcipher + lexcipher-pkcs11 + guard and no raw pkcs11.
 #   keys    sign / verify / decrypt / derive / keygen on token keys against the policy
 #   tls     TLS 1.3 / 1.2 servers and mTLS clients whose keys live on the token
 #   system  generated config, bad PIN / module, guard, policy signing with a token key
+#   rules   the other rules on token keys: ECDH curves, RSA decryption size, keygen curve /
+#           exponent, EdDSA through the signatures table
+#   platform (root, disposable container) `lexcipherctl apply --pkcs11` on the real EL
+#           system next to the pkcs11-provider package, lexcipher-auditd, valgrind
 #   edge    threads, fork, many / recycled library contexts, sticky token sessions, other
 #           policies (fips backend, audit mode, table denies, default deny), odd inputs
 set -u
-TOKEN=${1:?usage: hsm.sh <softhsm|kryoptic|nss> [keys|tls|system|edge|all]}
+TOKEN=${1:?usage: hsm.sh <softhsm|kryoptic|nss> [keys|tls|system|edge|rules|platform|all]}
 SUITE=${2:-all}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 WORK=$(mktemp -d); trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$WORK"' EXIT
@@ -33,6 +37,9 @@ softhsm)
   export SOFTHSM2_CONF="$WORK/softhsm2.conf"; mkdir "$WORK/tokens"
   echo "directories.tokendir = $WORK/tokens" > "$SOFTHSM2_CONF"
   softhsm2-util --init-token --free --label lexcipher --pin $PIN --so-pin $SOPIN >/dev/null || exit 1
+  # Debian's SoftHSM crashes in C_Finalize when pkcs11-provider unloads it (seen with
+  # raw pkcs11, no lexcipher): pkcs11-provider's documented quirk for that.
+  [ -f /etc/debian_version ] && QUIRKS=no-deinit
   TOK=lexcipher ;;
 kryoptic)
   P11MOD=$(first /usr/lib64/pkcs11/libkryoptic_pkcs11.so /usr/lib64/libkryoptic_pkcs11.so \
@@ -44,7 +51,7 @@ kryoptic)
     --so-pin $SOPIN --pin $PIN >/dev/null || exit 1
   TOK=lexcipher ;;
 nss)
-  P11MOD=$(first /usr/lib64/libsoftokn3.so /usr/lib/x86_64-linux-gnu/libsoftokn3.so)
+  P11MOD=$(first /usr/lib64/libsoftokn3.so /usr/lib/x86_64-linux-gnu/nss/libsoftokn3.so /usr/lib/x86_64-linux-gnu/libsoftokn3.so)
   mkdir "$WORK/nssdb"; echo $PIN > "$WORK/nsspw"
   certutil -N -d "sql:$WORK/nssdb" -f "$WORK/nsspw" || exit 1
   INITARGS="configDir=$WORK/nssdb"
@@ -69,6 +76,7 @@ module = $P11PROV
 pkcs11-module-path = $P11MOD
 ${INITARGS:+pkcs11-module-init-args = $INITARGS}
 pkcs11-module-token-pin = $PIN
+${QUIRKS:+pkcs11-module-quirks = $QUIRKS}
 pkcs11-module-block-operations = digest
 activate = 1
 CNF
@@ -78,7 +86,8 @@ mk() { # mk <label> <genpkey args…>: key pair created on the token by raw pkcs
   OPENSSL_CONF="$WORK/raw.cnf" openssl genpkey -propquery provider=pkcs11 "$@" \
     -pkeyopt "pkcs11_uri:${U}$l" -out /dev/null >/dev/null 2>&1
   OPENSSL_CONF="$WORK/raw.cnf" openssl pkey -pubin -in "${U}$l;type=public" -out "$WORK/$l.pub" 2>/dev/null \
-    || { echo "FAIL  cannot create token key $l"; exit 1; }
+    || { echo "FAIL  cannot create token key $l"; OPENSSL_CONF="$WORK/raw.cnf" openssl genpkey -propquery provider=pkcs11 "$@" \
+           -pkeyopt "pkcs11_uri:${U}$l" -out /dev/null 2>&1 | sed 's/^/      /' | head -6; exit 1; }
 }
 mk ec384   -algorithm EC  -pkeyopt ec_paramgen_curve:P-384
 mk ec256   -algorithm EC  -pkeyopt ec_paramgen_curve:P-256
@@ -95,7 +104,7 @@ grep -q 'MDC2, SHA2-224]' "$WORK/profile.yaml" && grep -q '^  ec:' "$WORK/profil
 "$CTL" build "$WORK/profile.yaml" --out "$WORK/policy.bin" --sign-key "$ROOT/tests/keys/TEST-ONLY-policy-signing.pem" 2>/dev/null || exit 1
 echo $PIN > "$WORK/pin"; chmod 600 "$WORK/pin"
 gen() { "$CTL" gen openssl-cnf "$WORK/profile.yaml" --module "$MODULE" --pkcs11-module "$1" \
-          ${INITARGS:+--pkcs11-init-args "$INITARGS"} --pkcs11-pin-file "$2" 2>/dev/null; }
+          ${INITARGS:+--pkcs11-init-args "$INITARGS"} ${QUIRKS:+--pkcs11-quirks "$QUIRKS"} --pkcs11-pin-file "$2" 2>/dev/null; }
 gen "$P11MOD" "$WORK/pin" > "$WORK/lex.cnf" || exit 1
 export OPENSSL_CONF="$WORK/lex.cnf" LEXCIPHER_TEST_POLICY_PATH="$WORK/policy.bin"
 
@@ -235,7 +244,8 @@ suite_system() {
 
   # Guard: pinned to the lexcipher config whatever the program asks for.
   cc -O1 -Wall -o "$WORK/guard" "$ROOT/tests/integration/guard.c" -lcrypto || { echo "FAIL  cannot build guard.c"; fail=$((fail+1)); return; }
-  G() { env LD_PRELOAD="$GUARD" LEXCIPHER_TEST_GUARD_CONF="$WORK/lex.cnf" OPENSSL_CONF=/dev/null "$@"; }
+  # timeout: a hang under the guard must fail this check, not the whole job.
+  G() { timeout -k 5 120 env LD_PRELOAD="$GUARD" LEXCIPHER_TEST_GUARD_CONF="$WORK/lex.cnf" OPENSSL_CONF=/dev/null "$@"; }
   ok   "guard: token key signs through lexcipher-pkcs11" G openssl dgst -sha384 -sign "${U}ec384;type=private" -out "$WORK/sig" "$WORK/msg"
   deny KeyTooSmall "guard: RSA-2048 token key still denied" G openssl dgst -sha256 -sign "${U}rsa2048;type=private" -out "$WORK/sig" "$WORK/msg"
   run G openssl dgst -provider pkcs11 -sha256 -sign "${U}rsa2048;type=private" -out "$WORK/sig" "$WORK/msg"
@@ -244,7 +254,7 @@ suite_system() {
   report "$([ $? != 0 ] && grep -q 'provider not allowed by lexcipher-guard' "$WORK/out" && echo 1)" "guard: pkcs11 by module path refused"
   # Raw pkcs11 alone (raw.cnf also activates `default`, which the guard would name first).
   grep -v '^default = d$' "$WORK/raw.cnf" > "$WORK/rawonly.cnf"
-  env LD_PRELOAD="$GUARD" LEXCIPHER_TEST_GUARD_CONF="$WORK/lex.cnf" "$WORK/guard" conf "$WORK/rawonly.cnf" >"$WORK/out" 2>&1; local rc=$?
+  timeout -k 5 120 env LD_PRELOAD="$GUARD" LEXCIPHER_TEST_GUARD_CONF="$WORK/lex.cnf" "$WORK/guard" conf "$WORK/rawonly.cnf" >"$WORK/out" 2>&1; local rc=$?
   report "$([ $rc = 134 ] && grep -q "activated 'PKCS#11 Provider'" "$WORK/out" && echo 1)" "guard: a config that activates raw pkcs11 stops the process"
 
   # Policy signing with a token key (lexcipherctl → openssl CLI with LEXCIPHERCTL_OPENSSL_CONF).
@@ -262,7 +272,7 @@ policy() {
   "$CTL" build "$WORK/$n.yaml" --out "$WORK/$n.bin" --sign-key "$ROOT/tests/keys/TEST-ONLY-policy-signing.pem" >"$WORK/$n.log" 2>&1 \
     || { cat "$WORK/$n.log"; return 1; }
   "$CTL" gen openssl-cnf "$WORK/$n.yaml" --module "$MODULE" --pkcs11-module "$P11MOD" \
-    ${INITARGS:+--pkcs11-init-args "$INITARGS"} --pkcs11-pin-file "$WORK/pin" ${GENX:-} > "$WORK/$n.cnf" 2>"$WORK/$n.gen"
+    ${INITARGS:+--pkcs11-init-args "$INITARGS"} ${QUIRKS:+--pkcs11-quirks "$QUIRKS"} --pkcs11-pin-file "$WORK/pin" ${GENX:-} > "$WORK/$n.cnf" 2>"$WORK/$n.gen"
 }
 with() { local n=$1; shift; env OPENSSL_CONF="$WORK/$n.cnf" LEXCIPHER_TEST_POLICY_PATH="$WORK/$n.bin" "$@"; }
 
@@ -291,6 +301,16 @@ suite_edge() {
     if [ "$rawf" = 0 ]; then echo "lexcipher: $lexf of 24 failed, raw pkcs11: 0" > "$WORK/out"; report "" "parallel processes: lexcipher fails where raw pkcs11 does not"
     else echo "SKIP  parallel processes: $TOKEN fails under concurrency without lexcipher too (lexcipher $lexf, raw $rawf of 24)"; fi
   fi
+  # Denials are a security property: no concurrency excuse, none may ever succeed.
+  local okd=0 i
+  for i in 1 2 3 4 5 6 7 8; do openssl dgst -sha256 -sign "$W" -out "$WORK/d$i" "$WORK/msg" >/dev/null 2>&1 & done
+  for i in $(jobs -p); do wait $i && okd=$((okd+1)); done
+  report "$([ $okd = 0 ] && echo 1)" "8 parallel RSA-2048 token signatures: all denied ($okd succeeded)"
+  rm -f "$WORK"/d[1-8]
+  for i in 1 2 3 4; do openssl dgst -sha256 -sign "$W" -out "$WORK/d$i" "$WORK/msg" >/dev/null 2>&1 &
+                       openssl dgst -sha384 -sign "$EC" -out "$WORK/a$i" "$WORK/msg" >/dev/null 2>&1 & done
+  wait
+  report "$(for i in 1 2 3 4; do [ -s "$WORK/d$i" ] && exit; done; echo 1)" "mixed parallel allowed/denied: no RSA-2048 signature written"
   # Inputs.
   ok   "URI without type= picks the private key"                                 SIGN -sha384 -sign "${U}ec384"
   : > "$WORK/empty"
@@ -329,7 +349,7 @@ suite_edge() {
   # Default deny (examples/strict.yaml): pkcs11's algorithm names must resolve in the registry.
   "$CTL" build "$ROOT/examples/strict.yaml" --out "$WORK/strict.bin" --sign-key "$ROOT/tests/keys/TEST-ONLY-policy-signing.pem" >/dev/null 2>&1 \
     && "$CTL" gen openssl-cnf "$ROOT/examples/strict.yaml" --module "$MODULE" --pkcs11-module "$P11MOD" \
-         ${INITARGS:+--pkcs11-init-args "$INITARGS"} --pkcs11-pin-file "$WORK/pin" > "$WORK/strict.cnf" 2>/dev/null
+         ${INITARGS:+--pkcs11-init-args "$INITARGS"} ${QUIRKS:+--pkcs11-quirks "$QUIRKS"} --pkcs11-pin-file "$WORK/pin" > "$WORK/strict.cnf" 2>/dev/null
   ok   "default deny (strict): token P-384 + SHA-384 signs"                      with strict openssl dgst -sha384 -sign "$EC" -out "$WORK/sig" "$WORK/msg"
   ok   "default deny (strict): token P-521 signs (allowed curve there)"          with strict openssl dgst -sha512 -sign "${U}ec521;type=private" -out "$WORK/sig" "$WORK/msg"
   deny KeyTooSmall "default deny (strict): RSA-2048 token key"                   with strict openssl dgst -sha256 -sign "$W" -out "$WORK/sig" "$WORK/msg"
@@ -352,10 +372,165 @@ suite_edge() {
   fi
 }
 
+suite_rules() {
+  echo "-- rules"
+  # dev profile + ECDH and EC keygen limited to P-384, RSA decryption >= 3072 (PKCS#1 allowed:
+  # pkcs11-provider 1.0 rejects OAEP from pkeyutl), EdDSA denied by the signatures table.
+  policy rules awk '/^audit:/ {
+      print "  ec:"
+      print "    sign:    { curves: [P-384, P-256], digests: [SHA2-384, SHA2-256], mode: enforce }"
+      print "    keyexch: { curves: [P-384], mode: enforce }"
+      print "    keygen:  { curves: [P-384], mode: enforce }"
+      print ""; skip = 0 }
+    /^  ec:$/ { skip = 1; next } skip && /^    sign:/ { next }
+    { sub(/, secp256r1\]/, "]") }
+    /^    verify: \{ min_bits: 2048/ { print; print "    asym_cipher: { min_bits: 3072, paddings: [pkcs1, oaep], mode: enforce }"; next }
+    { print }' || { fail=$((fail+1)); return; }
+  grep -q 'keyexch: { curves: \[P-384\]' "$WORK/rules.yaml" && grep -q 'asym_cipher:' "$WORK/rules.yaml" \
+    || { echo "FAIL  cannot derive the rules profile"; fail=$((fail+1)); return; }
+  local R="env OPENSSL_CONF=$WORK/rules.cnf LEXCIPHER_TEST_POLICY_PATH=$WORK/rules.bin"
+  OPENSSL_CONF=/dev/null openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out "$WORK/p384.pem" 2>/dev/null
+  OPENSSL_CONF=/dev/null openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$WORK/p256.pem" 2>/dev/null
+  OPENSSL_CONF=/dev/null openssl pkey -in "$WORK/p384.pem" -pubout -out "$WORK/p384.pub"
+  OPENSSL_CONF=/dev/null openssl pkey -in "$WORK/p256.pem" -pubout -out "$WORK/p256.pub"
+  ok   "ECDH P-384 with the token key"                    $R openssl pkeyutl -derive -inkey "${U}ec384;type=private" -peerkey "$WORK/p384.pub" -out "$WORK/z"
+  deny CurveNotAllowed "ECDH P-256 with the token key"   $R openssl pkeyutl -derive -inkey "${U}ec256;type=private" -peerkey "$WORK/p256.pub" -out "$WORK/z"
+  ok   "  … software P-384 ECDH still allowed"            $R openssl pkeyutl -derive -inkey "$WORK/p384.pem" -peerkey "$WORK/ec384.pub" -out "$WORK/z"
+  deny CurveNotAllowed "  … software P-256 ECDH denied the same way" $R openssl pkeyutl -derive -inkey "$WORK/p256.pem" -peerkey "$WORK/ec256.pub" -out "$WORK/z"
+  OPENSSL_CONF=/dev/null openssl pkeyutl -encrypt -pubin -inkey "$WORK/rsa3072.pub" -in "$WORK/msg" -out "$WORK/c3"
+  OPENSSL_CONF=/dev/null openssl pkeyutl -encrypt -pubin -inkey "$WORK/rsa2048.pub" -in "$WORK/msg" -out "$WORK/c2"
+  ok   "RSA-3072 token decryption"                        sh -c "$R openssl pkeyutl -decrypt -inkey '${U}rsa3072;type=private' -in '$WORK/c3' | grep -q hello"
+  deny KeyTooSmall "RSA-2048 token decryption"           $R openssl pkeyutl -decrypt -inkey "${U}rsa2048;type=private" -in "$WORK/c2"
+  ok   "public-key encryption with a token public key"    $R openssl pkeyutl -encrypt -pubin -inkey "${U}rsa3072;type=public" -in "$WORK/msg" -out "$WORK/c4"
+  ok   "  … decrypts on the token"                        sh -c "$R openssl pkeyutl -decrypt -inkey '${U}rsa3072;type=private' -in '$WORK/c4' | grep -q hello"
+  run $R openssl genpkey -propquery provider=lexcipher-pkcs11 -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -pkeyopt "pkcs11_uri:${U}kg256" -out /dev/null
+  report "$(grep -q 'denied: CurveNotAllowed' "$WORK/out" && echo 1)" "EC P-256 keygen on the token [CurveNotAllowed]"
+  no   "  … and no P-256 key was created"                 $R openssl pkey -pubin -in "${U}kg256;type=public" -noout
+  run $R openssl genpkey -propquery provider=lexcipher-pkcs11 -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -pkeyopt rsa_keygen_pubexp:3 -pkeyopt "pkcs11_uri:${U}kge3" -out /dev/null
+  report "$(grep -q 'denied: ExponentTooSmall' "$WORK/out" && echo 1)" "RSA-3072 keygen with e=3 on the token [ExponentTooSmall]"
+  no   "  … and no e=3 key was created"                   $R openssl pkey -pubin -in "${U}kge3;type=public" -noout
+  deny KeyTooLarge "RSA-32768 keygen on the token (max_bits 16384)" $R openssl genpkey -propquery provider=lexcipher-pkcs11 -algorithm RSA -pkeyopt rsa_keygen_bits:32768 -pkeyopt "pkcs11_uri:${U}kgbig" -out /dev/null
+  # EdDSA: only where the token implements it.
+  if OPENSSL_CONF="$WORK/raw.cnf" openssl genpkey -propquery provider=pkcs11 -algorithm ED25519 \
+       -pkeyopt "pkcs11_uri:${U}ed" -out /dev/null >/dev/null 2>&1 \
+     && OPENSSL_CONF="$WORK/raw.cnf" openssl pkey -pubin -in "${U}ed;type=public" -noout 2>/dev/null; then
+    ok   "Ed25519 token key signs (dev profile)"          openssl pkeyutl -sign -rawin -inkey "${U}ed;type=private" -in "$WORK/msg" -out "$WORK/eds"
+    policy noed sed -e 's/^      deny: \[TEST-RAND\]$/      deny: [TEST-RAND]\n    signatures:\n      deny: [ED25519]/' -e 's/, ed25519\]/]/' \
+      || fail=$((fail+1))
+    no   "signatures table denies ED25519: token key refused" with noed openssl pkeyutl -sign -rawin -inkey "${U}ed;type=private" -in "$WORK/msg" -out "$WORK/eds"
+  else
+    echo "SKIP  Ed25519: $TOKEN has no EdDSA"
+  fi
+}
+
+suite_platform() {
+  echo "-- platform"
+  # lexcipher-auditd receives token-key events with prov (dev provider → test socket).
+  cargo build -q --manifest-path "$ROOT/Cargo.toml" -p lexcipher-auditd || { fail=$((fail+1)); return; }
+  "$TARGET/debug/lexcipher-auditd" run --socket "$WORK/audit.sock" --log "$WORK/audit.log" --metrics "$WORK/m.prom" >"$WORK/auditd.out" 2>&1 &
+  local D=$!
+  for _ in $(seq 50); do [ -S "$WORK/audit.sock" ] && break; sleep 0.1; done
+  LEXCIPHER_TEST_AUDIT_SOCKET="$WORK/audit.sock" openssl dgst -sha256 -sign "${U}rsa2048;type=private" -out "$WORK/sig" "$WORK/msg" >/dev/null 2>&1
+  LEXCIPHER_TEST_AUDIT_SOCKET="$WORK/audit.sock" openssl dgst -sha224 -sign "${U}ec384;type=private" -out "$WORK/sig" "$WORK/msg" >/dev/null 2>&1
+  OPENSSL_CONF=/dev/null openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$WORK/soft2048.pem" 2>/dev/null
+  LEXCIPHER_TEST_AUDIT_SOCKET="$WORK/audit.sock" openssl dgst -sha256 -sign "$WORK/soft2048.pem" -out "$WORK/sig" "$WORK/msg" >/dev/null 2>&1
+  LEXCIPHER_TEST_AUDIT_SOCKET="$WORK/audit.sock" openssl dgst -sha384 -sign "${U}ec384;type=private" -out "$WORK/sig" "$WORK/msg" >/dev/null 2>&1
+  sleep 1; kill $D; wait $D 2>/dev/null
+  ok   "auditd: token-key denial arrives with prov=lexcipher-pkcs11" sh -c "grep '\"rule\":\"rsa.sign\"' '$WORK/auditd.out' | grep -q '\"prov\":\"lexcipher-pkcs11\"'"
+  ok   "auditd: second token-key denial (ec.sign) arrives too"       sh -c "grep '\"rule\":\"ec.sign\"' '$WORK/auditd.out' | grep -q '\"prov\":\"lexcipher-pkcs11\"'"
+  ok   "auditd: software-key denial of the same rule carries no prov" sh -c "grep '\"rule\":\"rsa.sign\"' '$WORK/auditd.out' | grep -vq '\"prov\"'"
+  ok   "auditd: an allowed token-key signature adds no event (one ec.sign: the SHA-224 denial)" sh -c "[ \$(grep -c '\"rule\":\"ec.sign\"' '$WORK/auditd.out') = 1 ]"
+  ok   "auditd: every event is one valid JSON object per line"        sh -c "grep '\"decision\"' '$WORK/auditd.out' | python3 -c 'import sys,json; assert len([json.loads(l) for l in sys.stdin]) >= 5'"
+  ok   "auditd: both loads report loaded"                            sh -c "[ \$(grep -c '\"decision\":\"loaded\"' '$WORK/auditd.out') -ge 2 ]"
+  ok   "auditd: hash chain verifies"                                 "$TARGET/debug/lexcipher-auditd" verify "$WORK/audit.log"
+
+  # valgrind over the token paths.
+  echo 0000 > "$WORK/badpin"; gen "$P11MOD" "$WORK/badpin" > "$WORK/badpin.cnf"
+  gen /nonexistent/module.so "$WORK/pin" > "$WORK/badmod.cnf"
+  if command -v valgrind >/dev/null; then
+    vg() {
+      local d=$1; shift
+      valgrind -q --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=definite \
+        --show-leak-kinds=definite --log-file="$WORK/vg.log" "$@" >/dev/null 2>&1
+      if [ $? = 99 ]; then echo "FAIL  memcheck: $d"; grep -E "Invalid|uninitialised|definitely lost|by 0x" "$WORK/vg.log" | head -10 | sed 's/^/      /'; fail=$((fail+1))
+      else echo "PASS  memcheck: $d"; pass=$((pass+1)); fi
+    }
+    vg "token sign (allowed)"        openssl dgst -sha384 -sign "${U}ec384;type=private" -out "$WORK/sig" "$WORK/msg"
+    vg "token sign (denied)"         openssl dgst -sha256 -sign "${U}rsa2048;type=private" -out "$WORK/sig" "$WORK/msg"
+    vg "token keygen (denied)"       openssl genpkey -propquery provider=lexcipher-pkcs11 -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -pkeyopt "pkcs11_uri:${U}vg" -out /dev/null
+    vg "wrong PIN"                   env OPENSSL_CONF="$WORK/badpin.cnf" openssl dgst -sha384 -sign "${U}ec384;type=private" -out "$WORK/sig" "$WORK/msg"
+    vg "missing module"              env OPENSSL_CONF="$WORK/badmod.cnf" openssl dgst -sha256 "$WORK/msg"
+    cc -O1 -o "$WORK/edge" "$ROOT/tests/integration/hsm_edge.c" -lcrypto -lpthread
+    vg "libctx recycle x3"           "$WORK/edge" ctxloop "$WORK/lex.cnf" "${U}ec384;type=private" "${U}rsa2048;type=private" 3
+  else
+    echo "SKIP  memcheck: valgrind not installed"
+  fi
+
+  # The real system (EL, root, disposable container): the pkcs11-provider package
+  # activates raw pkcs11; apply --pkcs11 must switch it off and police the token.
+  if [ ! -f /run/.containerenv ] && [ ! -f /.dockerenv ] || [ "$(id -u)" != 0 ] || [ ! -f /etc/pki/tls/openssl.d/pkcs11-provider.conf ]; then
+    echo "SKIP  system apply: needs root in a disposable EL container with pkcs11-provider"; return
+  fi
+  local SYS="env -u OPENSSL_CONF -u LEXCIPHER_TEST_POLICY_PATH" PKG=/etc/pki/tls/openssl.d/pkcs11-provider.conf
+  local DROP=/etc/pki/tls/openssl.d/zz-thirdparty-pkcs11.conf
+  # Raw pkcs11 is found by the name it reports, whatever its section is called.
+  rawon() { $SYS openssl list -providers 2>/dev/null | grep -q 'name: PKCS#11 Provider'; }
+  at()    { $SYS "$CTL" status 2>&1 | grep -Eq "^epoch: +$1\$"; }
+  put()   { $SYS "$CTL" apply "$WORK/$1.yaml" --policy "$WORK/$1.bin" \
+              --pkcs11-module "$P11MOD" ${INITARGS:+--pkcs11-init-args "$INITARGS"} ${QUIRKS:+--pkcs11-quirks "$QUIRKS"} --pkcs11-pin-file /etc/lexcipher/token.pin; }
+  epoch() { sed "s/^epoch: 1\$/epoch: $1/" "$WORK/profile.yaml" > "$WORK/e$1.yaml"
+            "$CTL" build "$WORK/e$1.yaml" --out "$WORK/e$1.bin" --sign-key "$ROOT/tests/keys/TEST-ONLY-policy-signing.pem" >/dev/null 2>&1; }
+  t11()   { deny KeyTooSmall "$1" $SYS openssl dgst -sha256 -sign "${U}rsa2048;type=private" -out "$WORK/sig" "$WORK/msg"; }
+  cp "$PKG" "$WORK/pkg.orig"
+  ok   "before apply: the package activates raw pkcs11 (the bypass)" rawon
+  CARGO_TARGET_DIR="$TARGET/release-like" cargo build -q --manifest-path "$ROOT/Cargo.toml" -p lexcipher-provider || { fail=$((fail+1)); return; }
+  install -m 0755 "$TARGET/release-like/debug/liblexcipher_provider.so" /usr/lib64/ossl-modules/lexcipher.so
+  install -d -m 0755 /etc/lexcipher; install -m 0600 "$WORK/pin" /etc/lexcipher/token.pin
+  epoch 1; epoch 2; epoch 3
+  ok   "apply --pkcs11 on the real system"                put e1
+  no   "after: raw pkcs11 is no longer active"            rawon
+  ok   "after: lexcipher-pkcs11 is active"                sh -c "$SYS openssl list -providers | grep -q 'pkcs11 keys'"
+  ok   "after: the package file is taken over (activate = 0, no provider entry)" sh -c "grep -qx 'activate = 0' $PKG && ! grep -q '^pkcs11 = ' $PKG"
+  ok   "  … its original is kept as .prev"                cmp "$WORK/pkg.orig" "$PKG.prev"
+  ok   "after: system openssl signs with the P-384 token key" $SYS openssl dgst -sha384 -sign "${U}ec384;type=private" -out "$WORK/sig" "$WORK/msg"
+  t11  "after: system openssl refuses the RSA-2048 token key"
+  no   "after: openssl -provider pkcs11 does not bring the bypass back" $SYS openssl dgst -provider pkcs11 -sha256 -sign "${U}rsa2048;type=private" -out "$WORK/sig" "$WORK/msg"
+  # Drift: a package reinstall or an admin puts the original file back.
+  cp "$WORK/pkg.orig" "$PKG"
+  ok   "drift: the reverted package file re-activates raw pkcs11"  rawon
+  ok   "apply epoch 2 takes the package file over again"  put e2
+  no   "  … raw pkcs11 off"                               rawon
+  # Rollback swaps every file with its .prev; the package's .prev is now the original.
+  ok   "rollback to epoch 1"                              $SYS "$CTL" rollback
+  ok   "  … status reports epoch 1"                       at 1
+  no   "  … raw pkcs11 stays off (the package original is not put back)" rawon
+  ok   "  … the original is still kept as .prev"          cmp "$WORK/pkg.orig" "$PKG.prev"
+  t11  "  … RSA-2048 token key still denied"
+  ok   "second rollback swaps back to epoch 2"            $SYS "$CTL" rollback
+  ok   "  … status reports epoch 2"                       at 2
+  no   "  … raw pkcs11 still off"                         rawon
+  # A third-party drop-in activates raw pkcs11 under another section name.
+  printf '[provider_sect]\nrawp11 = rawp11_sect\n[rawp11_sect]\nmodule = %s\npkcs11-module-path = %s\nactivate = 1\n' "$P11PROV" "$P11MOD" > "$DROP"
+  ok   "third-party drop-in: raw pkcs11 active under another name" rawon
+  run put e3
+  report "$([ $? != 0 ] && grep -q 'raw pkcs11-provider is still active' "$WORK/out" && echo 1)" "apply epoch 3 fails its post-check because of it"
+  ok   "  … and rolled back: still epoch 2"               at 2
+  # The failed apply put the backups back: rollback returns to epoch 1, never to the
+  # rejected epoch 3, and with the drop-in still there it reports the bypass.
+  no   "rollback with the drop-in present reports the bypass" $SYS "$CTL" rollback
+  ok   "  … it returned to epoch 1, not to the rejected epoch 3" at 1
+  rm -f "$DROP"
+  ok   "without the drop-in: apply epoch 3"               put e3
+  ok   "  … status reports epoch 3"                       at 3
+  no   "  … raw pkcs11 off"                               rawon
+  t11  "  … RSA-2048 token key denied"
+}
+
 echo "== lexcipher-pkcs11 on $TOKEN, $(openssl version) =="
 case $SUITE in
   keys) suite_keys ;; tls) suite_tls ;; system) suite_system ;; edge) suite_edge ;;
-  all) suite_keys; suite_tls; suite_system; suite_edge ;;
+  rules) suite_rules ;; platform) suite_platform ;;
+  all) suite_keys; suite_tls; suite_system; suite_edge; suite_rules; suite_platform ;;
   *) echo "unknown suite '$SUITE'"; exit 2 ;;
 esac
 echo "== hsm $TOKEN/$SUITE: $pass passed, $fail failed =="

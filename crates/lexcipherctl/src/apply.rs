@@ -321,12 +321,13 @@ pub fn apply(profile: &Profile, policy_path: &str, o: &Opts) -> Result<(), Strin
             ));
         }
     }
+    let saved = saved_backups(&l);
     for f in l.managed() {
         backup(&f)?;
     }
     for (p, data) in &files {
         if let Err(e) = write_atomic(p, data) {
-            let _ = restore(&l);
+            let _ = undo(&l, &saved);
             return Err(format!("install failed, rolled back: {e}"));
         }
     }
@@ -336,7 +337,7 @@ pub fn apply(profile: &Profile, policy_path: &str, o: &Opts) -> Result<(), Strin
         && profile.tls.is_some()
         && let Err(e) = crypto_policies_set(true)
     {
-        let _ = restore(&l);
+        let _ = undo(&l, &saved);
         let _ = crypto_policies_set(false);
         return Err(format!("update-crypto-policies failed, rolled back: {e}"));
     }
@@ -345,7 +346,7 @@ pub fn apply(profile: &Profile, policy_path: &str, o: &Opts) -> Result<(), Strin
     if o.smoke && l.live {
         let cnf = (!l.is_el()).then(|| l.cnf());
         if let Err(e) = smoke(cnf.as_deref()).and_then(|()| no_raw_pkcs11(cnf.as_deref())) {
-            let _ = restore(&l);
+            let _ = undo(&l, &saved);
             if l.is_el() {
                 let _ = crypto_policies_set(false);
             }
@@ -372,6 +373,36 @@ pub fn apply(profile: &Profile, policy_path: &str, o: &Opts) -> Result<(), Strin
         eprintln!(
             "lexcipherctl: note: x509.chain_signature is enforced by lexcipher-guard; run `lexcipherctl guard enable` for OpenSSL processes"
         );
+    }
+    Ok(())
+}
+
+type Saved = Vec<(PathBuf, Option<Vec<u8>>)>;
+
+/// The `.prev` files as they were before `apply` replaced them with backups.
+fn saved_backups(l: &Layout) -> Saved {
+    l.managed()
+        .iter()
+        .map(|f| {
+            let p = prev(f);
+            let b = std::fs::read(&p).ok();
+            (p, b)
+        })
+        .collect()
+}
+
+/// Undo a failed `apply`: the installed files come back and so do the backups. A bare
+/// `restore` would leave the rejected files in `.prev`, and a later `rollback` would
+/// install exactly what failed its checks.
+fn undo(l: &Layout, saved: &Saved) -> Result<(), String> {
+    restore(l)?;
+    for (p, b) in saved {
+        match b {
+            Some(b) => write_atomic(p, b)?,
+            None => {
+                let _ = std::fs::remove_file(p);
+            }
+        }
     }
     Ok(())
 }
@@ -702,6 +733,47 @@ crypto: {{}}
             "rollback re-activated raw pkcs11"
         );
         assert_eq!(now, native::EL_PKCS11_PKG_CONF);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_failed_apply_leaves_rollback_pointing_at_the_policy_before() {
+        let root = el_root("undo");
+        let l = Layout {
+            root: root.clone(),
+            live: false,
+        };
+        let opts = Opts {
+            root: &root,
+            module: native::DEFAULT_MODULE,
+            pkcs11: None,
+            smoke: false,
+            allow_unsigned: true,
+        };
+        for e in [1, 2] {
+            let (prof, bin) = build_v3(e);
+            let src = root.join(format!("e{e}.bin"));
+            std::fs::write(&src, &bin).unwrap();
+            apply(&prof, src.to_str().unwrap(), &opts).unwrap();
+        }
+        let before: Vec<_> = l
+            .managed()
+            .iter()
+            .flat_map(|f| [f.clone(), prev(f)])
+            .map(|p| (p.clone(), std::fs::read(&p).ok()))
+            .collect();
+        // What apply does for epoch 3 up to a failed post-check.
+        let saved = saved_backups(&l);
+        for f in l.managed() {
+            backup(&f).unwrap();
+        }
+        write_atomic(&l.policy(), &build_v3(3).1).unwrap();
+        undo(&l, &saved).unwrap();
+        for (p, b) in &before {
+            assert_eq!(&std::fs::read(p).ok(), b, "{} changed", p.display());
+        }
+        rollback(&root).unwrap();
+        assert_eq!(installed(&l).unwrap().unwrap().epoch, 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 

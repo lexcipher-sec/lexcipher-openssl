@@ -24,6 +24,9 @@ schema and the CLI may change in minor releases.
 - `tests/integration/hsm.sh` (SoftHSM, Kryoptic, NSS softokn × keys / TLS / system) and a
   9-job CI matrix.
 
+- `--pkcs11-quirks Q` (writes `pkcs11-module-quirks = Q`), e.g. `no-deinit` for SoftHSM
+  builds that crash when pkcs11-provider finalizes them (Debian 13). A line break in any
+  `--pkcs11-*` value is refused: each value becomes one configuration line.
 - `--pkcs11-assume-fips` (writes `pkcs11-module-assume-fips = true`): with the `fips`
   backend, `default_properties` carries `fips=yes`, which hides every token operation
   unless the admin states the token is FIPS-validated. `gen` warns when it is missing.

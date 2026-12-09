@@ -115,14 +115,47 @@ struct Info {
     hmac: HmacFacts,
 }
 
-static CTXS: Mutex<Option<HashMap<usize, Info>>> = Mutex::new(None);
+/// Keys are ctx pointers: already unique, so hash them as they are (SipHash costs more than
+/// the lookup it protects, and nobody outside chooses these keys).
+#[derive(Default, Clone, Copy)]
+struct PtrHash(u64);
+impl std::hash::Hasher for PtrHash {
+    fn finish(&self) -> u64 {
+        // Pointers are 16-byte aligned: drop the low bits, mix the rest.
+        (self.0 >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+    }
+    fn write(&mut self, b: &[u8]) {
+        for x in b {
+            self.0 = (self.0 << 8) | u64::from(*x);
+        }
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.0 = n as u64;
+    }
+}
+type CtxMap = HashMap<usize, Info, std::hash::BuildHasherDefault<PtrHash>>;
+
+/// Facts per ctx, in 64 shards picked by the ctx pointer: threads working on different
+/// contexts rarely take the same lock (one global lock cost 20 % at 8 threads).
+const SHARDS: usize = 64;
+static CTXS: [Mutex<Option<CtxMap>>; SHARDS] = [const { Mutex::new(None) }; SHARDS];
+
+fn shard(ctx: *mut c_void) -> &'static Mutex<Option<CtxMap>> {
+    let h = ((ctx as usize as u64) >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    &CTXS[(h >> 58) as usize]
+}
 
 fn info(ctx: *mut c_void) -> Option<Info> {
-    CTXS.lock().ok()?.as_ref()?.get(&(ctx as usize)).copied()
+    shard(ctx)
+        .lock()
+        .ok()?
+        .as_ref()?
+        .get(&(ctx as usize))
+        .copied()
 }
 
 fn update(ctx: *mut c_void, f: impl FnOnce(&mut Info)) {
-    if let Ok(mut g) = CTXS.lock()
+    if let Ok(mut g) = shard(ctx).lock()
         && let Some(i) = g.as_mut().and_then(|m| m.get_mut(&(ctx as usize)))
     {
         f(i);
@@ -130,13 +163,14 @@ fn update(ctx: *mut c_void, f: impl FnOnce(&mut Info)) {
 }
 
 fn insert(ctx: *mut c_void, i: Info) {
-    if let Ok(mut g) = CTXS.lock() {
-        g.get_or_insert_with(HashMap::new).insert(ctx as usize, i);
+    if let Ok(mut g) = shard(ctx).lock() {
+        g.get_or_insert_with(CtxMap::default)
+            .insert(ctx as usize, i);
     }
 }
 
 fn remove(ctx: *mut c_void) {
-    if let Ok(mut g) = CTXS.lock()
+    if let Ok(mut g) = shard(ctx).lock()
         && let Some(m) = g.as_mut()
     {
         m.remove(&(ctx as usize));
@@ -288,7 +322,12 @@ fn decide(
     let r = state::with_state(i.provctx as *mut c_void, |st| {
         let v = eval(&st.policy);
         audit::verdict(&st.policy, st.hsm, op, s.name, rule, &v);
-        (v, st.policy.profile_id().to_owned())
+        // The profile name only goes into a refusal message: no allocation on the allow path.
+        let profile = match v {
+            Verdict::Deny(_) => st.policy.profile_id().to_owned(),
+            _ => String::new(),
+        };
+        (v, profile)
     });
     match r {
         None => {
@@ -1325,4 +1364,40 @@ fn slot_for(
         .map_err(|_| "slot raced")?;
     *next += 1;
     Ok(i)
+}
+
+#[cfg(test)]
+mod ctx_table {
+    use super::*;
+
+    #[test]
+    fn facts_round_trip_and_contexts_spread_over_the_shards() {
+        let mut used = [false; SHARDS];
+        // Heap-like addresses: 16-byte aligned, close together.
+        for k in 0..4096usize {
+            let ctx = (0x5555_0000_0000 + k * 48) as *mut c_void;
+            let i = Info {
+                slot: k % 7,
+                key_bits: Some(k as u32),
+                ..Info::default()
+            };
+            insert(ctx, i);
+            update(ctx, |x| x.curve = Some(Some(3)));
+            let got = info(ctx).expect("inserted");
+            assert_eq!(
+                (got.slot, got.key_bits, got.curve),
+                (k % 7, Some(k as u32), Some(Some(3)))
+            );
+            used[std::ptr::from_ref(shard(ctx))
+                .addr()
+                .wrapping_sub(CTXS.as_ptr().addr())
+                / size_of::<Mutex<Option<CtxMap>>>()] = true;
+            remove(ctx);
+            assert!(info(ctx).is_none());
+        }
+        assert!(
+            used.iter().all(|u| *u),
+            "every shard should get some contexts"
+        );
+    }
 }

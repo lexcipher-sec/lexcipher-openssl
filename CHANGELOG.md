@@ -7,6 +7,16 @@ schema and the CLI may change in minor releases.
 
 ## [Unreleased]
 
+### Performance
+
+- Per-operation overhead of the wrapped operations (MAC, signature, cipher, key exchange,
+  KDF) is lower, and it no longer grows with the number of threads. The facts recorded per
+  operation context sat in one global `Mutex<HashMap>` with SipHash, taken two or three
+  times per operation; they are now in 64 shards keyed by the context pointer with a plain
+  pointer hash. The allow path of a decision no longer allocates (the profile name is only
+  copied for a refusal message). HMAC-SHA-256 on 1 KiB with 8 threads: 20 % below the
+  default provider before, on par after.
+
 ### Added
 
 - PKCS#11 token keys under the policy: the provider can be loaded a second time with

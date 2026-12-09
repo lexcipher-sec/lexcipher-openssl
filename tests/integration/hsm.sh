@@ -216,7 +216,9 @@ suite_system() {
   report "$([ $? != 0 ] && grep -q 'provider not allowed by lexcipher-guard' "$WORK/out" && echo 1)" "guard: -provider pkcs11 refused"
   run G openssl dgst -provider /usr/lib64/ossl-modules/pkcs11.so -sha256 "$WORK/msg"
   report "$([ $? != 0 ] && grep -q 'provider not allowed by lexcipher-guard' "$WORK/out" && echo 1)" "guard: pkcs11 by module path refused"
-  env LD_PRELOAD="$GUARD" LEXCIPHER_TEST_GUARD_CONF="$WORK/lex.cnf" "$WORK/guard" conf "$WORK/raw.cnf" >"$WORK/out" 2>&1; local rc=$?
+  # Raw pkcs11 alone (raw.cnf also activates `default`, which the guard would name first).
+  grep -v '^default = d$' "$WORK/raw.cnf" > "$WORK/rawonly.cnf"
+  env LD_PRELOAD="$GUARD" LEXCIPHER_TEST_GUARD_CONF="$WORK/lex.cnf" "$WORK/guard" conf "$WORK/rawonly.cnf" >"$WORK/out" 2>&1; local rc=$?
   report "$([ $rc = 134 ] && grep -q "activated 'PKCS#11 Provider'" "$WORK/out" && echo 1)" "guard: a config that activates raw pkcs11 stops the process"
 
   # Policy signing with a token key (lexcipherctl → openssl CLI with LEXCIPHERCTL_OPENSSL_CONF).

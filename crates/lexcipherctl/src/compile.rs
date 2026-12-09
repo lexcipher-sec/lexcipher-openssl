@@ -5,9 +5,9 @@ use crate::schema::*;
 use crate::time;
 use lexcipher_format::builder::PolicyBuilder;
 use lexcipher_format::layout::AlgSet;
-use lexcipher_format::model::{EcOp, padding};
+use lexcipher_format::model::{DhOp, EcOp, padding};
 use lexcipher_format::registry::{self, AlgClass, AlgDef};
-use lexcipher_format::{AlgMode, Backend, Payload, RsaOp, RuleMode};
+use lexcipher_format::{AlgMode, Backend, Payload, RsaOp, RuleMode, Verdict};
 
 pub struct Compiled {
     pub payload: Payload,
@@ -359,6 +359,21 @@ pub fn compile(p: &Profile, now_unix: i64) -> Result<Compiled, Vec<String>> {
         }
     }
 
+    // ---- DH rules
+    if let Some(r) = &p.crypto.dh {
+        for (rule, op, label) in [
+            (&r.keygen, DhOp::Keygen, "keygen"),
+            (&r.keyexch, DhOp::KeyExch, "keyexch"),
+        ] {
+            let Some(rule) = rule else { continue };
+            let max = rule.max_bits.unwrap_or(0);
+            if max != 0 && max < rule.min_bits {
+                d.err(format!("crypto.dh.{label}: max_bits < min_bits"));
+            }
+            b = b.dh(op, rule.min_bits, max, rule_mode(rule.mode));
+        }
+    }
+
     if let Some(k) = &p.crypto.pbkdf2 {
         let set = set_of(
             &mut d,
@@ -600,6 +615,16 @@ fn crosscheck(d: &mut Diag, prof: &Profile, p: &Payload) {
         if lg.starts_with("ffdhe") {
             need(d, p, AlgClass::Keymgmt, "DH", &why);
             need(d, p, AlgClass::KeyExch, "DH", &why);
+            if let Some(Ok(bits)) = lg.strip_prefix("ffdhe").map(str::parse::<u32>) {
+                for (op, label) in [(DhOp::Keygen, "keygen"), (DhOp::KeyExch, "keyexch")] {
+                    if let Verdict::Deny(v) = p.eval_dh(op, bits) {
+                        d.err(format!(
+                            "{why}: refused by crypto.dh.{label} ({:?}, {} bits against {})",
+                            v.kind, v.observed, v.required
+                        ));
+                    }
+                }
+            }
         } else if let Some(k) = registry::lookup(AlgClass::Kem, g).filter(|k| {
             k.canonical().to_ascii_uppercase().contains("MLKEM")
                 || k.canonical().starts_with("ML-KEM")
@@ -815,6 +840,81 @@ crypto:
         assert!(e.contains("X25519MLKEM768"), "{e}");
         assert!(e.contains("excludes pss"), "{e}");
         assert!(e.contains("nonsense-group"), "{e}");
+    }
+
+    #[test]
+    fn dh_rule_compiles_and_is_cross_checked() {
+        let c = build(&with(
+            "crypto:
+  dh:
+    keygen:  { min_bits: 3072, max_bits: 8192, mode: enforce, control: KM-2 }
+    keyexch: { min_bits: 2048, mode: audit }
+",
+        ))
+        .expect("compiles");
+        let dh = &c.payload.dh;
+        assert_eq!((dh[0].min_bits.get(), dh[0].max_bits.get()), (3072, 8192));
+        assert_eq!(dh[0].mode, RuleMode::Enforce as u8);
+        assert_eq!((dh[1].min_bits.get(), dh[1].max_bits.get()), (2048, 0));
+        assert_eq!(dh[1].mode, RuleMode::Audit as u8);
+        // No dh section: both rules off.
+        let off = build(&with(
+            "crypto: {}
+",
+        ))
+        .unwrap();
+        assert!(
+            off.payload
+                .dh
+                .iter()
+                .all(|r| r.mode == 0 && r.min_bits.get() == 0)
+        );
+
+        let e = build(&with(
+            "crypto:
+  dh:
+    keyexch: { min_bits: 4096, max_bits: 2048, mode: enforce }
+",
+        ))
+        .err()
+        .unwrap()
+        .join("\n");
+        assert!(e.contains("crypto.dh.keyexch: max_bits < min_bits"), "{e}");
+        assert!(
+            crate::schema::parse(&with(
+                "crypto: { dh: { derive: { min_bits: 1, mode: off } } }\n"
+            ))
+            .is_err()
+        );
+
+        // A TLS group the DH rule refuses would fail every handshake that picks it.
+        let tls = |rule: &str| {
+            build(&with(&format!(
+                "tls:
+  min_protocol: TLSv1.2
+  groups: [ffdhe2048, ffdhe3072, ffdhe8192]
+crypto:
+  dh:
+    {rule}
+"
+            )))
+        };
+        let e = tls("keyexch: { min_bits: 3072, max_bits: 4096, mode: enforce }")
+            .err()
+            .unwrap()
+            .join("\n");
+        assert!(
+            e.contains("'ffdhe2048': refused by crypto.dh.keyexch (KeyTooSmall"),
+            "{e}"
+        );
+        assert!(
+            e.contains("'ffdhe8192': refused by crypto.dh.keyexch (KeyTooLarge"),
+            "{e}"
+        );
+        assert!(!e.contains("ffdhe3072"), "{e}");
+        assert!(tls("keygen: { min_bits: 3072, mode: enforce }").is_err());
+        // audit only logs, so it does not break a handshake.
+        tls("keyexch: { min_bits: 3072, mode: audit }").expect("audit compiles");
     }
 
     #[test]

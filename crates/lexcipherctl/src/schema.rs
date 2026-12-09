@@ -165,6 +165,8 @@ pub struct Crypto {
     #[serde(default)]
     pub ec: Option<EcRules>,
     #[serde(default)]
+    pub dh: Option<DhRules>,
+    #[serde(default)]
     pub pbkdf2: Option<Pbkdf2Rule>,
     #[serde(default)]
     pub hmac: Option<HmacRule>,
@@ -200,6 +202,30 @@ pub struct RsaRule {
     pub digests: Vec<String>,
     pub mode: RuleModeName,
     /// ID of the control (in the standard being implemented) this rule satisfies.
+    #[serde(default)]
+    pub control: Option<String>,
+}
+
+/// Finite-field DH key size (size of the prime `p`), outside and inside TLS.
+#[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct DhRules {
+    /// Key (and parameter) generation.
+    #[serde(default)]
+    pub keygen: Option<DhRule>,
+    /// Key agreement (derive), including keys and parameters received from a peer.
+    #[serde(default)]
+    pub keyexch: Option<DhRule>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DhRule {
+    pub min_bits: u16,
+    /// Upper bound, mainly for `keyexch`: bounds the cost of parameters a peer sends.
+    #[serde(default)]
+    pub max_bits: Option<u16>,
+    pub mode: RuleModeName,
     #[serde(default)]
     pub control: Option<String>,
 }

@@ -12,7 +12,7 @@ pub mod registry;
 
 pub use eval::{EcFacts, HmacFacts, Pbkdf2Facts, RsaFacts, Verdict, Violation, ViolationKind};
 pub use layout::Payload;
-pub use model::{AlgMode, Backend, EcOp, RsaOp, RuleMode, SigAlg};
+pub use model::{AlgMode, Backend, DhOp, EcOp, RsaOp, RuleMode, SigAlg};
 
 #[cfg(test)]
 mod tests;

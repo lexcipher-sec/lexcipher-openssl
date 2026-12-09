@@ -54,7 +54,7 @@ crypto:
               control: "KM-1" }   # optional: ID of the control this rule implements
     sign:   { min_bits: 3072, paddings: [pss, pkcs1], digests: [SHA2-256, SHA2-384, SHA2-512, 'SHA3-*'],
               mode: enforce }
-    verify: { min_bits: 2048, paddings: [pss, pkcs1], mode: audit }
+    verify: { min_bits: 2048, max_bits: 16384, paddings: [pss, pkcs1], mode: audit }   # max: peer keys
     asym_cipher: { min_bits: 3072, paddings: [oaep], mode: enforce }
   ec:
     keygen:  { curves: [P-256, P-384, P-521, brainpoolP256r1, brainpoolP384r1], mode: enforce }

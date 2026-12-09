@@ -20,6 +20,7 @@
 #include <openssl/bn.h>
 #include <openssl/conf.h>
 #include <openssl/crypto.h>
+#include <openssl/dh.h>
 #include <openssl/ec.h>
 #include <openssl/ecdsa.h>
 #include <openssl/err.h>
@@ -46,6 +47,34 @@ static int rsa_gen(int bits) {
     int ok = RSA_generate_key_ex(r, bits, e, NULL);
     BN_free(e);
     RSA_free(r);
+    return ok;
+}
+
+/* A DH key on the named group without DH_generate_key (which the guard may refuse):
+ * private x, public g^x mod p. */
+static DH *dh_key(int nid) {
+    DH *d = DH_new_by_nid(nid);
+    BIGNUM *x = BN_new(), *y = BN_new();
+    BN_CTX *c = BN_CTX_new();
+    BN_set_word(x, 0x12345679);
+    BN_mod_exp(y, DH_get0_g(d), x, DH_get0_p(d), c);
+    BN_CTX_free(c);
+    DH_set0_key(d, y, x);
+    return d;
+}
+
+static int dh_derive(int nid) {
+    DH *d = dh_key(nid);
+    unsigned char s[1024];
+    int n = DH_compute_key(s, DH_get0_pub_key(d), d);
+    DH_free(d);
+    return n;
+}
+
+static int dh_gen(int nid) {
+    DH *d = DH_new_by_nid(nid);
+    int ok = DH_generate_key(d);
+    DH_free(d);
     return ok;
 }
 
@@ -117,6 +146,16 @@ int main(int argc, char **argv) {
     /* RSA */
     check(rsa_gen(2048) == 0, "RSA_generate_key_ex 2048 denied");
     check(rsa_gen(3072) == 1, "RSA_generate_key_ex 3072 allowed");
+
+    /* DH: dh.keygen / dh.keyexch 3072..8192 */
+    check(dh_gen(NID_ffdhe2048) == 0, "DH_generate_key ffdhe2048 denied (dh.keygen min_bits 3072)");
+    check(dh_gen(NID_ffdhe3072) == 1, "DH_generate_key ffdhe3072 allowed");
+    check(dh_gen(NID_ffdhe8192) == 1, "DH_generate_key ffdhe8192 allowed (max_bits 8192)");
+    check(dh_derive(NID_ffdhe2048) < 0, "DH_compute_key on ffdhe2048 denied (dh.keyexch)");
+    check(dh_derive(NID_ffdhe3072) > 0, "DH_compute_key on ffdhe3072 allowed");
+    DH *pg = DH_new();
+    check(DH_generate_parameters_ex(pg, 1024, DH_GENERATOR_2, NULL) == 0, "DH_generate_parameters_ex 1024 denied");
+    DH_free(pg);
 
     /* EC */
     int ok;

@@ -77,8 +77,8 @@ pub struct Unverified<'a> {
     payload: &'a Payload,
 }
 
-/// Framing-checked, **not yet authenticated** header view supporting both v2 and v3
-/// `policy.bin` files (for `lexcipherctl apply` / `status` upgrades from an installed v2
+/// Framing-checked, **not yet authenticated** header view supporting v2, v3 and v4
+/// `policy.bin` files (for `lexcipherctl apply` / `status` upgrades from an installed older
 /// policy; runtime loaders still require the current format via [`parse_unverified`]).
 pub struct UnverifiedHeader<'a> {
     pub header: &'a Header,
@@ -92,7 +92,7 @@ impl UnverifiedHeader<'_> {
     }
 }
 
-/// Read and frame-check the fixed 96-byte header and trailer of a v2 or v3 policy file.
+/// Read and frame-check the fixed 96-byte header and trailer of a v2, v3 or v4 policy file.
 pub fn parse_header(bytes: &[u8]) -> Result<UnverifiedHeader<'_>, Error> {
     if bytes.len() > MAX_FILE_LEN {
         return Err(Error::TooLong);
@@ -102,7 +102,7 @@ pub fn parse_header(bytes: &[u8]) -> Result<UnverifiedHeader<'_>, Error> {
         return Err(Error::BadMagic);
     }
     let expected_payload = match h.format_version.get() {
-        FORMAT_VERSION => PAYLOAD_LEN,
+        FORMAT_VERSION | FORMAT_VERSION_V3 => PAYLOAD_LEN,
         FORMAT_VERSION_V2 => PAYLOAD_LEN_V2,
         v => return Err(Error::UnsupportedVersion(v)),
     };
@@ -231,6 +231,9 @@ pub fn check_semantics(p: &Payload, cx: &Context) -> Result<(), Error> {
     }
     for r in &p.ec {
         RuleMode::from_u8(r.mode).ok_or(Error::BadEnum("ec.mode"))?;
+    }
+    for r in &p.dh {
+        RuleMode::from_u8(r.mode).ok_or(Error::BadEnum("dh.mode"))?;
     }
     RuleMode::from_u8(p.pbkdf2.mode).ok_or(Error::BadEnum("pbkdf2.mode"))?;
     RuleMode::from_u8(p.hmac.mode).ok_or(Error::BadEnum("hmac.mode"))?;

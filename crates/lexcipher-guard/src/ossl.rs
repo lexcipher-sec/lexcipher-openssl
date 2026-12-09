@@ -113,6 +113,15 @@ pub(crate) fn rsa_bits(rsa: P) -> u32 {
     }
 }
 
+/// Size of a legacy `DH`'s prime `p` (0 = no parameters yet).
+pub(crate) fn dh_bits(dh: P) -> u32 {
+    match real!("DH_bits"; fn(P) -> c_int) {
+        // SAFETY: caller's DH.
+        Some(f) if !dh.is_null() => unsafe { f(dh) }.max(0) as u32,
+        _ => 0,
+    }
+}
+
 pub(crate) fn rsa_e(rsa: P) -> Option<u64> {
     let get_e = real!("RSA_get0_e"; fn(P) -> P)?;
     if rsa.is_null() {

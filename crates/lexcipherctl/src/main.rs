@@ -26,10 +26,10 @@ mod guard;
 #[path = "../../lexcipher-provider/src/loader.rs"]
 mod loader;
 mod native;
+mod scan;
 // `control` / `standard_ref` are compliance metadata: parsed and type-checked now,
 // kept for reporting, not encoded into policy.bin.
 #[allow(dead_code)]
-mod scan;
 mod schema;
 mod sign;
 mod time;

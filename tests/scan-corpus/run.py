@@ -51,7 +51,7 @@ def build(rootfs):
         if "script" in c:
             with open(out, "w") as f:
                 f.write(c["script"])
-            os.chmod(out, 0o755)
+            os.chmod(out, 0o700)
             state[c["name"]] = "built"
             continue
         cmd = [cc, "-O1", "-Wall", "-Wno-deprecated-declarations", "-I", SRC, "-o", out,

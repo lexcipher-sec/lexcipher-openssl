@@ -428,7 +428,7 @@
         }
       ],
       "decision": "deny",
-      "run": "may_fail",
+      "run": "bypass",
       "optional": true,
       "static": true
     },
@@ -446,7 +446,7 @@
         }
       ],
       "decision": "deny",
-      "run": "may_fail",
+      "run": "bypass",
       "optional": true,
       "static": true,
       "strip": true

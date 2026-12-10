@@ -11,6 +11,7 @@
 //!   lexcipherctl apply <profile.yaml> --policy <signed.bin> [--root DIR] [--module P] [--no-smoke]
 //!   lexcipherctl rollback [--root DIR]
 //!   lexcipherctl status [--root DIR]
+//!   lexcipherctl scan [PATHS...] [--root DIR] [--policy P] [--format text|json] [--out plan.json] [--fail-on deny|audit|any|never]
 //!   lexcipherctl guard (enable|disable|status) [--root DIR] [--lib P]
 //!
 //! Every rule comes from the YAML profile; nothing is hard-coded here. Release provider
@@ -28,6 +29,7 @@ mod native;
 // `control` / `standard_ref` are compliance metadata: parsed and type-checked now,
 // kept for reporting, not encoded into policy.bin.
 #[allow(dead_code)]
+mod scan;
 mod schema;
 mod sign;
 mod time;
@@ -52,6 +54,7 @@ const USAGE: &str = "usage:
   lexcipherctl apply <profile.yaml> --policy <signed.bin> [--root DIR] [--module P] [PKCS11] [--no-smoke] [--allow-unsigned]
   lexcipherctl rollback [--root DIR]
   lexcipherctl status [--root DIR]
+  lexcipherctl scan [PATHS...] [--root DIR] [--policy P] [--format text|json] [--out plan.json] [--fail-on deny|audit|any|never] [--no-owner]   # read-only: find binaries that bypass the provider
   lexcipherctl guard (enable|disable|status) [--root DIR] [--lib P]   # legacy-API guard via /etc/ld.so.preload
   PKCS11 = --pkcs11 [--pkcs11-module P] [--pkcs11-init-args S] [--pkcs11-pin-file P] [--pkcs11-assume-fips] [--pkcs11-quirks Q]        # token keys via lexcipher-pkcs11";
 
@@ -64,6 +67,15 @@ fn main() -> ExitCode {
         (Some("inspect"), Some(f)) => inspect(f),
         (Some("verify"), Some(f)) => verify(f, &args[2..]),
         (Some("check-load"), _) => check_load::run(&args[1..]),
+        (Some("scan"), _) => {
+            return match scan::run(&args[1..]) {
+                Ok(code) => code,
+                Err(e) => {
+                    eprintln!("lexcipherctl: {e}");
+                    ExitCode::from(2)
+                }
+            };
+        }
         (Some("anchor"), Some(k)) => {
             sign::anchor(std::path::Path::new(k)).map(|a| println!("{}", sign::hex(&a)))
         }

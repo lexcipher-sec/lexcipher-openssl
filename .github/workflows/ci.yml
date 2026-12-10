@@ -57,6 +57,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       # Core suite + every example policy through real `openssl` commands and a TLS handshake.
       - run: tests/all.sh
+        env: { SCAN_RESULTS_DIR: "${{ runner.temp }}/scan-results" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: scan-accuracy-el10, path: "${{ runner.temp }}/scan-results", if-no-files-found: ignore }
   # Token keys policed by lexcipher-pkcs11 (tests/integration/hsm.sh): every token ×
   # every suite is its own job, so a failure names the token and the area at once.
   hsm:
@@ -111,6 +115,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - run: timeout 900 tests/integration/guard.sh
+  # `lexcipherctl scan` accuracy corpus on Debian 13, whose libssl-dev ships libcrypto.a:
+  # adds the statically linked OpenSSL cases EL10 cannot build.
+  scan-debian:
+    name: scan (debian13)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: debian:trixie
+    steps:
+      - run: apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl gcc libc6-dev binutils pkg-config libssl-dev zlib1g-dev openssl git python3 >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - run: timeout 900 tests/integration/scan.sh
+        env: { SCAN_RESULTS_DIR: "${{ runner.temp }}/scan-results" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: scan-accuracy-debian13, path: "${{ runner.temp }}/scan-results", if-no-files-found: ignore }
   containers:
     name: containers (${{ matrix.line }})
     runs-on: ubuntu-24.04
@@ -144,7 +164,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [lint-unit, release-artifact, integration, hsm, hsm-debian, guard-debian, containers, k8s]
+    needs: [lint-unit, release-artifact, integration, hsm, hsm-debian, guard-debian, scan-debian, containers, k8s]
     runs-on: ubuntu-24.04
     steps:
       - run: '[ "${{ contains(needs.*.result, ''failure'') || contains(needs.*.result, ''cancelled'') }}" = false ]'

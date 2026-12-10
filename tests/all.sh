@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Core suite + every example policy + the audit collector + the legacy-API guard
-# against the local OpenSSL.
+# Core suite + every example policy + the audit collector + the legacy-API guard +
+# the scan accuracy corpus against the local OpenSSL.
 # Runnable on any host with OpenSSL >= 3.5 and a Rust toolchain.
 #   tests/all.sh [default|fips]
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -11,4 +11,5 @@ for p in "$ROOT"/examples/strict.yaml "$ROOT"/examples/transitional.yaml; do "$R
 "$ROOT/tests/integration/guard.sh" || rc=1
 "$ROOT/tests/integration/x509.sh" || rc=1
 "$ROOT/tests/integration/check-load.sh" || rc=1
+"$ROOT/tests/integration/scan.sh" || rc=1
 exit $rc

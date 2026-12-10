@@ -84,7 +84,7 @@ fn parse_args(args: &[String]) -> Result<Opts, String> {
     })
 }
 
-fn verify_loaded<'a>(
+pub(crate) fn verify_loaded<'a>(
     bytes: &'a [u8],
     path: &str,
     anchors: &[[u8; 97]],

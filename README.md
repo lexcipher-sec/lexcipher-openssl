@@ -69,6 +69,36 @@ wheels that bundle OpenSSL), a program that issues raw system calls or carries i
 crypto code, or code that deliberately unhooks it from inside the process. Treat it as a
 guard against accidental and casual use of weak crypto, not as a sandbox.
 
+**Finding bypasses without hooks: `lexcipherctl scan`.** A read-only scan of ELF files
+reports the programs and libraries that would step around the provider, with no preload
+and nothing run:
+
+```sh
+lexcipherctl scan --policy /etc/lexcipher/policy.bin --out plan.json   # default: /usr/bin /usr/sbin /usr/lib64 /usr/lib /usr/libexec /opt
+lexcipherctl scan --root ./image-rootfs --policy policy.bin --format json --fail-on deny   # CI gate for an image
+```
+
+| Finding | Meaning |
+|---|---|
+| `legacy_import` | Imports a deprecated low-level function that runs a primitive without a provider (`MD5_Init`, `AES_set_encrypt_key`, `RSA_sign`, `DH_compute_key`, `ENGINE_by_id`…). The 238 functions are generated from OpenSSL's own `util/libcrypto.num` ([tools/legacy-symbols.py](tools/legacy-symbols.py)) |
+| `static_crypto` | Carries its own OpenSSL, BoringSSL or LibreSSL instead of the system `libcrypto` |
+| `loads_providers` | Calls `OSSL_PROVIDER_load` / `OSSL_PROVIDER_try_load` itself |
+
+With `--policy` (signature-checked like `check-load`), each finding gets the decision the
+policy would take for that algorithm (`allow`, `audit`, `deny`; `audit` where the policy has
+key-size or curve rules a static scan cannot see) and a suggested action: `block` for a
+packaged file (rpm / deb owner), `guard` for a systemd service, `relink` otherwise, `audit`
+when not denied. `plan.json` keeps the list for review (format fixed by ADR 0039 in the design docs).
+`--fail-on deny|audit|any|never` sets the exit code (1 on a match, 2 on an error).
+A static scan cannot see a function looked up by name at run time (`dlsym`, Python
+`ctypes`) or crypto code that is not OpenSSL.
+
+*Accuracy.* CI scans a ground-truth corpus ([tests/scan-corpus](tests/scan-corpus/expected.json)):
+one program per legacy family, a shared library, stripped and statically linked binaries,
+EVP-only programs, a non-OpenSSL program and a script, and runs every positive under the
+provider with `examples/strict.yaml` to show that its legacy call really gets through.
+Latest results: SCAN_ACCURACY_PLACEHOLDER
+
 **No crypto of its own.** Every algorithm is still implemented by OpenSSL. lexcipher only
 decides what may run.
 
@@ -147,6 +177,7 @@ They are examples, not compliance claims: map each rule to the standard you foll
 cargo test --workspace --features lexcipher-provider/dev,lexcipher-guard/dev
 tests/all.sh                        # integration suites against the local OpenSSL
 tests/integration/guard.sh          # legacy APIs and bypasses, with and without the guard
+tests/integration/scan.sh           # lexcipherctl scan against the ground-truth corpus
 cargo +nightly fuzz run policy_bin  # libFuzzer on the policy.bin parser (needs cargo-fuzz)
 tests/containers/run.sh el10        # EL10: default + FIPS backends, pkcs11, valgrind, apply
 tests/containers/run.sh 3.6         # Wolfi with OpenSSL 3.6 (also: 4.0)

@@ -97,7 +97,16 @@ A static scan cannot see a function looked up by name at run time (`dlsym`, Pyth
 one program per legacy family, a shared library, stripped and statically linked binaries,
 EVP-only programs, a non-OpenSSL program and a script, and runs every positive under the
 provider with `examples/strict.yaml` to show that its legacy call really gets through.
-Latest results: SCAN_ACCURACY_PLACEHOLDER
+Latest results (CI, examples/strict.yaml):
+
+| Run | TP | FN | FP | Known misses | Skipped | Recall | Precision |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Debian 13, OpenSSL 3.5.10 | 19 | 0 | 0 | 1 (`dlsym`) | 0 | 100 % (95 % counting the known miss) | 100 % |
+| EL10, OpenSSL 3.5.9 | 16 | 0 | 0 | 1 (`dlsym`) | 3 (no engine headers, no `libcrypto.a`) | 100 % (94 %) | 100 % |
+
+Every positive's legacy call ran under the provider, so each finding is a real bypass. The known miss
+(`dlsym("MD5_Init")`) ran too and is not detected. Each CI run writes its table to the job summary
+(artifact `scan-accuracy-*`).
 
 **No crypto of its own.** Every algorithm is still implemented by OpenSSL. lexcipher only
 decides what may run.

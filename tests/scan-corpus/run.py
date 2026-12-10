@@ -28,9 +28,9 @@ def state_path(rootfs):
 
 def static_libs():
     try:
-        out = subprocess.run(["pkg-config", "--static", "--libs-only-l", "libcrypto"],
+        out = subprocess.run(["pkg-config", "--static", "--libs", "libcrypto"],
                              capture_output=True, text=True, check=True).stdout.split()
-        return [l for l in out if l != "-lcrypto"]
+        return [l for l in out if l != "-lcrypto" and not l.startswith("-L")]
     except (OSError, subprocess.CalledProcessError):
         return ["-ldl", "-lpthread"]
 
@@ -70,8 +70,12 @@ def build(rootfs):
             libs = [a] + static_libs()
         r = subprocess.run(cmd + libs, capture_output=True, text=True)
         if r.returncode != 0:
-            if c.get("optional"):
-                why = (r.stderr.strip().splitlines() or ["?"])[-1][:160]
+            # libcrypto.a is there: a static link that fails is a test bug, not a skip.
+            if c.get("optional") and not c.get("static"):
+                lines = [l for l in r.stderr.strip().splitlines()
+                         if "error" in l or "cannot find" in l or "undefined" in l] or ["?"]
+                why = " / ".join(dict.fromkeys(l.strip()[:120] for l in lines[:3]))
+                print(r.stderr[-1500:])
                 state[c["name"]] = f"skipped: not in this OpenSSL build ({why})"
                 print(f"SKIP  {c['name']}: {why}")
                 continue

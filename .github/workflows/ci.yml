@@ -123,7 +123,7 @@ jobs:
     timeout-minutes: 30
     container: debian:trixie
     steps:
-      - run: apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl gcc libc6-dev binutils pkg-config libssl-dev zlib1g-dev openssl git python3 >/dev/null
+      - run: apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl gcc libc6-dev binutils pkg-config libssl-dev zlib1g-dev libzstd-dev libbrotli-dev openssl git python3 >/dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - run: timeout 900 tests/integration/scan.sh

@@ -4,6 +4,8 @@
 # each finding is a real bypass of the policy.
 #   tests/integration/scan.sh
 set -u
+# The corpus driver and the plan.json checks need python3 (EL10 and Debian CI jobs have it).
+command -v python3 >/dev/null || { echo "SKIP  scan.sh: python3 not installed"; exit 0; }
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
 TARGET=${CARGO_TARGET_DIR:-$ROOT/target}

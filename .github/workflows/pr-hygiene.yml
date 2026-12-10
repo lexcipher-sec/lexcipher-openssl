@@ -2,7 +2,10 @@
 # labelled by the paths they touch.
 name: pr-hygiene
 on:
-  pull_request_target:
+  # pull_request, not pull_request_target: GitHub blocks pull_request_target on public
+  # repositories by default, which made every run end in startup_failure. Neither job
+  # runs PR code: the title check reads the event, the labeler reads the base config.
+  pull_request:
     types: [opened, edited, synchronize, reopened]
 permissions:
   contents: read
@@ -31,12 +34,14 @@ jobs:
           requireScope: false
   labels:
     name: path labels
+    # A fork's pull_request token is read-only, so labels are applied to branches of this
+    # repository only.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       pull-requests: write
     steps:
-      # pull_request_target: only the base branch's labeler config is read; PR code is never checked out.
       - uses: actions/labeler@8558fd74291d67161a8a78ce36a881fa63b766a9 # v5
         with:
           sync-labels: false

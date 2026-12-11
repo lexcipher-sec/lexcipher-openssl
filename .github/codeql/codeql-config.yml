@@ -1,0 +1,6 @@
+# tests/scan-corpus holds small C programs that call deprecated, weak OpenSSL APIs
+# (DES, RC4, MD4, MD5, ...) on purpose: they are the ground truth that
+# `lexcipherctl scan` must detect. Analysing them only reports the intended behaviour.
+name: lexcipher-openssl
+paths-ignore:
+  - tests/scan-corpus/**

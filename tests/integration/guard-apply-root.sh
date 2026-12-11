@@ -30,8 +30,10 @@ mkdir -p "$R/etc/fapolicyd/rules.d" "$R/usr/sbin" "$R/usr/lib/lexcipher" "$R/etc
 echo 'allow perm=any all : all' > "$R/etc/fapolicyd/rules.d/90-site.rules"
 cp "$TARGET/debug/lexcipherctl" "$R/usr/lib/lexcipher/liblexcipher_guard.so" # any file: only its path is used
 printf 'not a real policy\n' > "$R/etc/lexcipher/policy.bin"
-cp /bin/true "$R/opt/app/bin/legacy-tool"
-cp /bin/true "$R/opt/app/bin/old-daemon"
+echo 'int main(void) { return 0; }' > "$WORK/t.c"
+cc -o "$R/opt/app/bin/legacy-tool" "$WORK/t.c" || exit 1
+cp "$R/opt/app/bin/legacy-tool" "$R/opt/app/bin/old-daemon"
+printf '#!/bin/sh\nexit 0\n' > "$R/opt/app/bin/wrapper.sh"
 cat > "$WORK/plan.json" <<'EOF'
 {"version":1,"generated_at":"test","root":"/","policy":null,"findings":[
  {"path":"/opt/app/bin/old-daemon","kind":"legacy_import","symbols":["MD5_Init"],"algorithms":["MD5"],
@@ -63,13 +65,23 @@ snap > "$WORK/after"
 if cmp -s "$WORK/before" "$WORK/after"; then ok "rollback: byte-identical"
 else bad "rollback: files differ"; diff "$WORK/before" "$WORK/after" | sed 's/^/      /'; fi
 expect ok   "no state left"               test ! -e "$R/var/lib/lexcipher/guard/state.json"
+sed 's|"path":"/opt/app/bin/legacy-tool"|"path":"/opt/app/bin/wrapper.sh"|; s/"action":"block"/"action":"relink"/' "$WORK/plan.json" > "$WORK/script.json"
+expect fail "relink of a script is refused"  "$CTL" guard apply "$WORK/script.json" --root "$R"
+snap > "$WORK/after-script"
+expect ok   "refused relink wrote nothing"   cmp "$WORK/before" "$WORK/after-script"
 if command -v patchelf >/dev/null; then
   sed 's/"action":"block"/"action":"relink"/' "$WORK/plan.json" > "$WORK/relink.json"
   expect ok   "relink apply"              "$CTL" guard apply "$WORK/relink.json" --root "$R"
   expect ok   "relink: DT_NEEDED added"   sh -c 'readelf -d "$1" | grep -q liblexcipher_guard' _ "$R/opt/app/bin/legacy-tool"
+  expect ok   "relink: status clean"      "$CTL" guard status --root "$R"
+  cp "$R/var/lib/lexcipher/guard/backup/"* "$WORK/orig"
+  cp "$WORK/orig" "$R/opt/app/bin/legacy-tool"
+  expect fail "relink: a replaced binary is drift" "$CTL" guard status --root "$R"
   expect ok   "relink rollback"           "$CTL" guard rollback --root "$R"
   snap > "$WORK/after2"
   expect ok   "relink rollback: byte-identical" cmp "$WORK/before" "$WORK/after2"
+else
+  bad "patchelf not installed"
 fi
 echo "== $pass passed, $fail failed =="
 [ "$fail" -eq 0 ]

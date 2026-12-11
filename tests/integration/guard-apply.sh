@@ -56,14 +56,17 @@ sudo mkdir -p /etc/fapolicyd/rules.d "$WORK/rules.orig"
 sudo sh -c 'mv /etc/fapolicyd/rules.d/* "$1"/ 2>/dev/null; true' _ "$WORK/rules.orig"
 echo 'allow perm=any all : all' | sudo tee /etc/fapolicyd/rules.d/99-allow-all.rules >/dev/null
 sudo sed -i 's/^trust *=.*/trust = file/' /etc/fapolicyd/fapolicyd.conf
-sudo fagenrules --load >/dev/null 2>&1 || sudo fagenrules >/dev/null
+sudo fagenrules --load 2>&1 | sed 's/^/      setup: /'
 sudo systemctl restart fapolicyd || { sudo journalctl -u fapolicyd --no-pager | tail -30; exit 1; }
 sleep 2
+echo "      fapolicyd $(dpkg-query -W -f '${Version}' fapolicyd), $(systemctl is-active fapolicyd)"
 
 # Byte-level snapshot of everything apply may touch.
+# compiled.rules.prev is fagenrules' own backup of the previous compiled.rules, written
+# whenever the rules change; compiled.rules itself is compared.
 snap() {
   sudo find /etc/fapolicyd /etc/systemd/system "$BIN" /etc/ld.so.preload /var/lib/lexcipher \
-    -type f -print0 2>/dev/null | sort -z | sudo xargs -0 sha256sum
+    -type f ! -name compiled.rules.prev -print0 2>/dev/null | sort -z | sudo xargs -0 sha256sum
 }
 snap > "$WORK/before"
 
@@ -106,7 +109,8 @@ expect fail "guard: the service's MD5_Init is refused"        svc
 journalctl -u md5d.service --no-pager -n 5 | sed 's/^/      /'
 expect fail "block: fapolicyd refuses to execute the program" "$BIN/md5-block"
 "$BIN/md5-block" 2>&1 | sed 's/^/      /'
-sudo journalctl -u fapolicyd --no-pager -n 20 | grep -i -E 'deny|rule' | tail -5 | sed 's/^/      /'
+{ echo "fapolicyd: $(systemctl is-active fapolicyd)"; sudo grep -n . /etc/fapolicyd/compiled.rules
+  sudo fapolicyd-cli --list 2>&1 | tail -5; sudo journalctl -u fapolicyd --no-pager -n 15; } | sed 's/^/      /'
 expect ok   "block: other programs still run"                 "$BIN/md5-plain"
 expect ok   "relink: the guard is DT_NEEDED"                  sh -c "readelf -d '$BIN/md5-relink' | grep -q liblexcipher_guard"
 expect fail "relink: MD5_Init refused without LD_PRELOAD"     "$BIN/md5-relink"

@@ -131,6 +131,28 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with: { name: scan-accuracy-debian13, path: "${{ runner.temp }}/scan-results", if-no-files-found: ignore }
+  # `lexcipherctl guard apply | status | rollback` (ADR 0039) on a real host: the runner
+  # VM itself, for systemd, fapolicyd (fanotify) and sudo. Changes /etc on a throwaway VM.
+  guard-apply:
+    name: guard apply (ubuntu24.04 host)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends gcc libc6-dev libssl-dev openssl patchelf binutils fapolicyd >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - run: timeout 900 tests/integration/guard-apply.sh
+  # The same commands over a staged root (--root) on EL10: dry run, state, drift, rollback.
+  guard-apply-el10:
+    name: guard apply --root (EL10)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: almalinux:10@sha256:ccf217024b3d5e268cc208d1edb384a1edee6359370cf6ea1ecbc42254e57375
+    steps:
+      - run: dnf -y -q install epel-release && dnf -y -q install gcc git binutils diffutils findutils python3 patchelf
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - run: timeout 900 tests/integration/guard-apply-root.sh
   containers:
     name: containers (${{ matrix.line }})
     runs-on: ubuntu-24.04
@@ -164,7 +186,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [lint-unit, release-artifact, integration, hsm, hsm-debian, guard-debian, scan-debian, containers, k8s]
+    needs: [lint-unit, release-artifact, integration, hsm, hsm-debian, guard-debian, scan-debian, guard-apply, guard-apply-el10, containers, k8s]
     runs-on: ubuntu-24.04
     steps:
       - run: '[ "${{ contains(needs.*.result, ''failure'') || contains(needs.*.result, ''cancelled'') }}" = false ]'

@@ -28,6 +28,15 @@ schema and the CLI may change in minor releases.
   `audit`) from its package owner and systemd unit; `--out plan.json`, `--root DIR` for an
   image, `--fail-on` for CI gates. Tested against a ground-truth corpus
   (`tests/scan-corpus`) in CI on EL10 and Debian 13.
+- `lexcipherctl guard plan | apply | status | rollback PLAN.json`: applies a scan plan per
+  program. `block` writes one fapolicyd rules file, `guard` a systemd drop-in that
+  preloads the guard into one unit, `relink` adds the guard to an unpackaged binary with
+  patchelf (backup first; package files refused), `audit` does nothing. `--set
+  PATH=ACTION` overrides an action, `--dry-run` shows the changes without root. A run is
+  all or nothing, applying the same plan twice is a no-op, `status` exits 1 on drift and
+  `rollback` restores every file and checks its hash. State in
+  `/var/lib/lexcipher/guard/state.json`. Tested in CI on an Ubuntu 24.04 host (systemd,
+  fapolicyd, patchelf) and over a staged root on EL10.
 
 - PKCS#11 token keys under the policy: the provider can be loaded a second time with
   `hsm = hsm:pkcs11` (provider name `lexcipher-pkcs11`). It loads pkcs11-provider into its
@@ -68,6 +77,12 @@ schema and the CLI may change in minor releases.
   that an enforced DH rule refuses, and `inspect` prints the rules.
 - Examples: `rsa.verify.max_bits: 16384` (peer keys), `dh` rules in `dev` and
   `transitional`.
+
+### Deprecated
+
+- `lexcipherctl guard enable` (the global `/etc/ld.so.preload` entry): still works and prints a
+  warning pointing to `scan` + `guard apply`; `guard disable` removes it. `guard status` labels it
+  `global preload (deprecated)`.
 
 ### Fixed
 

@@ -341,7 +341,6 @@ fn cp_suite13(s: &str) -> Option<&'static str> {
         "TLS_AES_128_GCM_SHA256" => "AES-128-GCM",
         "TLS_CHACHA20_POLY1305_SHA256" => "CHACHA20-POLY1305",
         "TLS_AES_128_CCM_SHA256" => "AES-128-CCM",
-        "TLS_AES_128_CCM_8_SHA256" => "AES-128-CCM8",
         _ => return None,
     })
 }
@@ -417,7 +416,17 @@ pub fn pmod(p: &Profile) -> Result<(String, Vec<String>), String> {
         }
     }
     let (mut ciphers, mut macs, mut kxs) = (Vec::new(), Vec::new(), Vec::new());
-    for s in &t.tls13_ciphersuites {
+    // crypto-policies has no CCM8 cipher and turns the CCM8 suites off itself
+    // (openssl.py: "c-p does not expose CCM8 ciphers"); they cannot be enabled on EL.
+    let ccm8 = |s: &str| s.ends_with("-CCM8") || s == "TLS_AES_128_CCM_8_SHA256";
+    for s in t.tls12_ciphers.iter().chain(&t.tls13_ciphersuites) {
+        if ccm8(s) {
+            warns.push(format!(
+                "{s}: crypto-policies cannot enable CCM8 suites; it stays off on EL"
+            ));
+        }
+    }
+    for s in t.tls13_ciphersuites.iter().filter(|s| !ccm8(s)) {
         match cp_suite13(s) {
             Some(c) => {
                 push(&mut ciphers, c);
@@ -426,7 +435,7 @@ pub fn pmod(p: &Profile) -> Result<(String, Vec<String>), String> {
             None => errs.push(format!("tls.tls13_ciphersuites: unknown {s}")),
         }
     }
-    for s in &t.tls12_ciphers {
+    for s in t.tls12_ciphers.iter().filter(|s| !ccm8(s)) {
         match cp_suite12(s) {
             Some((k, c, m)) => {
                 push(&mut kxs, k);
@@ -631,5 +640,17 @@ mod tests {
             cp_suite12("AES128-SHA256"),
             Some(("RSA", "AES-128-CBC", "HMAC-SHA2-256"))
         );
+    }
+
+    #[test]
+    fn pmod_skips_ccm8_with_a_warning() {
+        let y = DEV.replace(
+            "tls12_ciphers: [",
+            "tls12_ciphers: [ECDHE-ECDSA-AES128-CCM8, DHE-RSA-AES128-CCM8, ",
+        );
+        let p = crate::schema::parse(&y).unwrap();
+        let (m, w) = pmod(&p).unwrap();
+        assert!(!m.contains("CCM8"), "{m}");
+        assert_eq!(w.iter().filter(|w| w.contains("CCM8")).count(), 2, "{w:?}");
     }
 }

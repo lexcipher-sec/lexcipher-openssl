@@ -350,6 +350,17 @@ fn run_cmd(root: &Path, args: &[&str], log: &mut Vec<String>) -> Result<(), Stri
     }
 }
 
+/// `fagenrules --load` compiles the rules and sends SIGHUP; fapolicyd picks them up in
+/// its update thread, which wakes at least once a second. Waiting here makes the change
+/// effective when the command returns.
+fn reload_fapolicyd(root: &Path, log: &mut Vec<String>) -> Result<(), String> {
+    run_cmd(root, &["fagenrules", "--load"], log)?;
+    if live(root) {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    Ok(())
+}
+
 fn fapolicyd_installed(root: &Path) -> bool {
     root.join("etc/fapolicyd").is_dir()
         && (root.join("usr/sbin/fapolicyd").is_file() || root.join("sbin/fapolicyd").is_file())
@@ -555,7 +566,7 @@ pub fn apply(plan_file: &str, o: &Opts) -> Result<(), String> {
             println!("relink  {path}");
         }
         if !blocks.is_empty() {
-            run_cmd(root, &["fagenrules", "--load"], &mut state.commands)?;
+            reload_fapolicyd(root, &mut state.commands)?;
         }
         if !units.is_empty() {
             run_cmd(root, &["systemctl", "daemon-reload"], &mut state.commands)?;
@@ -572,7 +583,7 @@ pub fn apply(plan_file: &str, o: &Opts) -> Result<(), String> {
         // The reloads see the restored files again.
         let mut log = Vec::new();
         if !blocks.is_empty() {
-            let _ = run_cmd(root, &["fagenrules", "--load"], &mut log);
+            let _ = reload_fapolicyd(root, &mut log);
         }
         if !guards.is_empty() {
             let _ = run_cmd(root, &["systemctl", "daemon-reload"], &mut log);
@@ -684,7 +695,7 @@ pub fn rollback(root: &Path, restart: bool) -> Result<(), String> {
         }
     }
     if s.written.iter().any(|w| w.path.contains("/fapolicyd/"))
-        && let Err(e) = run_cmd(root, &["fagenrules", "--load"], &mut log)
+        && let Err(e) = reload_fapolicyd(root, &mut log)
     {
         problems.push(e);
     }

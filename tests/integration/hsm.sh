@@ -439,7 +439,9 @@ suite_rules() {
 suite_platform() {
   echo "-- platform"
   # lexcipher-auditd receives token-key events with prov (dev provider → test socket).
-  cargo build -q --manifest-path "$ROOT/Cargo.toml" -p lexcipher-auditd || { fail=$((fail+1)); return; }
+  # cargo links OpenSSL: keep it off the token config under test (a crash in the
+  # pkcs11 module would take the build down, not the test).
+  OPENSSL_CONF=/dev/null cargo build -q --manifest-path "$ROOT/Cargo.toml" -p lexcipher-auditd || { fail=$((fail+1)); return; }
   "$TARGET/debug/lexcipher-auditd" run --socket "$WORK/audit.sock" --log "$WORK/audit.log" --metrics "$WORK/m.prom" >"$WORK/auditd.out" 2>&1 &
   local D=$!
   for _ in $(seq 50); do [ -S "$WORK/audit.sock" ] && break; sleep 0.1; done
@@ -496,7 +498,7 @@ suite_platform() {
   t11()   { deny KeyTooSmall "$1" $SYS openssl dgst -sha256 -sign "${U}rsa2048;type=private" -out "$WORK/sig" "$WORK/msg"; }
   cp "$PKG" "$WORK/pkg.orig"
   ok   "before apply: the package activates raw pkcs11 (the bypass)" rawon
-  CARGO_TARGET_DIR="$TARGET/release-like" cargo build -q --manifest-path "$ROOT/Cargo.toml" -p lexcipher-provider || { fail=$((fail+1)); return; }
+  OPENSSL_CONF=/dev/null CARGO_TARGET_DIR="$TARGET/release-like" cargo build -q --manifest-path "$ROOT/Cargo.toml" -p lexcipher-provider || { fail=$((fail+1)); return; }
   install -m 0755 "$TARGET/release-like/debug/liblexcipher_provider.so" /usr/lib64/ossl-modules/lexcipher.so
   install -d -m 0755 /etc/lexcipher; install -m 0600 "$WORK/pin" /etc/lexcipher/token.pin
   epoch 1; epoch 2; epoch 3

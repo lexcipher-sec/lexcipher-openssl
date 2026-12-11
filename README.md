@@ -50,8 +50,8 @@ quietly falling back to `default`.
 still implements the deprecated low-level APIs (`MD5_Init`, `HMAC_Init_ex`,
 `AES_set_encrypt_key`, `RSA_sign`, `ECDSA_do_sign`…) inside libcrypto, and any program can
 load the `default` provider itself or point `OPENSSL_CONF` somewhere else. This is true
-of the stock FIPS provider too. The optional guard (`liblexcipher_guard.so`, enabled with
-`lexcipherctl guard enable`) closes those paths:
+of the stock FIPS provider too. The optional guard (`liblexcipher_guard.so`, attached to the programs that need it with
+`lexcipherctl guard apply`, below) closes those paths:
 
 | Path | With the guard |
 |---|---|
@@ -62,8 +62,7 @@ of the stock FIPS provider too. The optional guard (`liblexcipher_guard.so`, ena
 | Engines | `ENGINE_by_id` is refused |
 | Certificate chains (`x509.chain_signature`) | `X509_verify_cert` checks every verified certificate in the chain (excluding the trust anchor, which is trusted by configuration, and digestless signature algorithms such as Ed25519 / Ed448 / ML-DSA / SLH-DSA); TLS handshake signatures remain governed by `tls.signature_algorithms`. Internal `libcrypto` callers (`CMS_verify`, `PKCS7_verify`, `OCSP_basic_verify`) bind locally and are not interposed |
 
-The guard is preloaded into every process through `/etc/ld.so.preload`, does not link
-libcrypto, and does nothing in programs that never load OpenSSL. It cannot reach a
+The guard does not link libcrypto and does nothing in programs that never load OpenSSL. It cannot reach a
 program with its own statically linked OpenSSL (for example some Python builds and
 wheels that bundle OpenSSL), a program that issues raw system calls or carries its own
 crypto code, or code that deliberately unhooks it from inside the process. Treat it as a
@@ -107,6 +106,36 @@ Latest results (CI, examples/strict.yaml):
 Every positive's legacy call ran under the provider, so each finding is a real bypass. The known miss
 (`dlsym("MD5_Init")`) ran too and is not detected. Each CI run writes its table to the job summary
 (artifact `scan-accuracy-*`).
+
+**Acting on the scan: `lexcipherctl guard apply`.** `plan.json` is applied per program,
+never system-wide. Findings the policy denies or audits get their action; the rest are
+skipped:
+
+| Action | What is written | For |
+|---|---|---|
+| `block` | one rule per file in `/etc/fapolicyd/rules.d/35-lexcipher.rules` (`deny_audit perm=any all : path=…`), then `fagenrules --load` | package-owned programs; needs fapolicyd |
+| `guard` | `/etc/systemd/system/<unit>.d/50-lexcipher-guard.conf` with `Environment=LD_PRELOAD=<guard>` for that unit only, then `systemctl daemon-reload` (`--restart` also restarts it) | systemd services |
+| `relink` | `patchelf --add-needed <guard>` on the file, after a backup | unpackaged ELF programs (refused for rpm / deb files, which an update would overwrite, and for scripts); needs patchelf |
+| `audit` | nothing | findings to watch |
+
+```sh
+lexcipherctl guard plan plan.json --set /opt/app/bin/tool=block   # read-only: actions and files
+sudo lexcipherctl guard apply plan.json [--dry-run] [--restart]
+sudo lexcipherctl guard status       # exit 1 on drift (a file edited, removed or replaced by an update)
+sudo lexcipherctl guard rollback     # removes / restores every file and checks the hashes
+```
+
+A run is all or nothing: on any error every change of that run is undone. Applying the
+same plan again does nothing; a different plan needs a rollback first. Files, hashes,
+backups and commands are recorded in `/var/lib/lexcipher/guard/state.json`. `--root DIR`
+works on a staged root (no commands run). CI applies and rolls back a plan on a real
+host with systemd and fapolicyd, and checks that the files are byte-identical afterwards
+([tests/integration/guard-apply.sh](tests/integration/guard-apply.sh)).
+
+*Deprecated:* `lexcipherctl guard enable` preloads the guard into every process through
+`/etc/ld.so.preload`. Endpoint security tools report that file as a hijacking technique,
+and it puts the guard in programs that never needed it. It still works and prints a
+warning; use `scan` + `guard apply` instead (ADR 0039).
 
 **No crypto of its own.** Every algorithm is still implemented by OpenSSL. lexcipher only
 decides what may run.
@@ -167,8 +196,9 @@ Release builds have no test hooks: they read the policy only from `/etc/lexciphe
 accept only policies signed by the keys compiled in at build time
 (`LEXCIPHER_TRUST_ANCHORS`). On a host, `lexcipherctl apply` installs a policy, checks it
 with a smoke test, and keeps the previous one for `lexcipherctl rollback`. After that,
-`sudo lexcipherctl guard enable` turns on the legacy-API guard for new processes
-(`lexcipherctl guard disable` turns it off).
+`lexcipherctl scan --policy /etc/lexcipher/policy.bin --out plan.json` and
+`sudo lexcipherctl guard apply plan.json` put the legacy-API guard on the programs that
+need it (`sudo lexcipherctl guard rollback` removes it).
 
 ## Policies
 
@@ -187,6 +217,8 @@ cargo test --workspace --features lexcipher-provider/dev,lexcipher-guard/dev
 tests/all.sh                        # integration suites against the local OpenSSL
 tests/integration/guard.sh          # legacy APIs and bypasses, with and without the guard
 tests/integration/scan.sh           # lexcipherctl scan against the ground-truth corpus
+tests/integration/guard-apply-root.sh  # guard apply / status / rollback over a staged root
+tests/integration/guard-apply.sh    # the same on a real host (sudo, systemd, fapolicyd; throwaway VM only)
 cargo +nightly fuzz run policy_bin  # libFuzzer on the policy.bin parser (needs cargo-fuzz)
 tests/containers/run.sh el10        # EL10: default + FIPS backends, pkcs11, valgrind, apply
 tests/containers/run.sh 3.6         # Wolfi with OpenSSL 3.6 (also: 4.0)

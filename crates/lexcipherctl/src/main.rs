@@ -12,7 +12,10 @@
 //!   lexcipherctl rollback [--root DIR]
 //!   lexcipherctl status [--root DIR]
 //!   lexcipherctl scan [PATHS...] [--root DIR] [--policy P] [--format text|json] [--out plan.json] [--fail-on deny|audit|any|never]
-//!   lexcipherctl guard (enable|disable|status) [--root DIR] [--lib P]
+//!   lexcipherctl guard plan <plan.json> [--set PATH=ACTION]... [--lib P]
+//!   lexcipherctl guard apply <plan.json> [--set PATH=ACTION]... [--dry-run] [--restart] [--root DIR] [--lib P]
+//!   lexcipherctl guard (status|rollback) [--root DIR] [--restart]
+//!   lexcipherctl guard (enable|disable) [--root DIR] [--lib P]   (deprecated: global /etc/ld.so.preload)
 //!
 //! Every rule comes from the YAML profile; nothing is hard-coded here. Release provider
 //! builds accept only policies signed by a compiled-in anchor; `--unsigned`
@@ -22,6 +25,7 @@ mod apply;
 mod check_load;
 mod compile;
 mod guard;
+mod guard_apply;
 #[allow(unsafe_code, dead_code, unexpected_cfgs)] // exact same POSIX loader as the provider
 #[path = "../../lexcipher-provider/src/loader.rs"]
 mod loader;
@@ -55,7 +59,11 @@ const USAGE: &str = "usage:
   lexcipherctl rollback [--root DIR]
   lexcipherctl status [--root DIR]
   lexcipherctl scan [PATHS...] [--root DIR] [--policy P] [--format text|json] [--out plan.json] [--fail-on deny|audit|any|never] [--no-owner]   # read-only: find binaries that bypass the provider
-  lexcipherctl guard (enable|disable|status) [--root DIR] [--lib P]   # legacy-API guard via /etc/ld.so.preload
+  lexcipherctl guard plan <plan.json> [--set PATH=ACTION]... [--lib P]          # read-only: what apply would do (ACTION: block|guard|relink|audit)
+  lexcipherctl guard apply <plan.json> [--set PATH=ACTION]... [--dry-run] [--restart] [--root DIR] [--lib P]   # act on scan findings, program by program
+  lexcipherctl guard status [--root DIR]                # what is applied, and drift (exit 1 on drift)
+  lexcipherctl guard rollback [--root DIR] [--restart]  # undo exactly what apply did
+  lexcipherctl guard (enable|disable) [--root DIR] [--lib P]   # DEPRECATED: the guard in every process via /etc/ld.so.preload
   PKCS11 = --pkcs11 [--pkcs11-module P] [--pkcs11-init-args S] [--pkcs11-pin-file P] [--pkcs11-assume-fips] [--pkcs11-quirks Q]        # token keys via lexcipher-pkcs11";
 
 fn main() -> ExitCode {
@@ -87,10 +95,45 @@ fn main() -> ExitCode {
         (Some("status"), _) => apply::status(&root(&args)),
         (Some("guard"), Some(what)) => {
             let lib = flag(&args, "--lib").unwrap_or(guard::DEFAULT_LIB);
-            match what {
-                "enable" => guard::enable(&root(&args), lib),
-                "disable" => guard::disable(&root(&args), lib),
-                "status" => guard::status(&root(&args), lib),
+            let opts = || -> Result<guard_apply::Opts, String> {
+                let sets = args
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, a)| *a == "--set")
+                    .map(|(i, _)| {
+                        args.get(i + 1)
+                            .ok_or_else(|| "--set needs PATH=ACTION".to_string())
+                            .and_then(|v| guard_apply::parse_set(v))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(guard_apply::Opts {
+                    root: root(&args),
+                    lib: lib.to_string(),
+                    dry_run: args.iter().any(|a| a == "--dry-run"),
+                    restart: args.iter().any(|a| a == "--restart"),
+                    sets,
+                })
+            };
+            let restart = args.iter().any(|a| a == "--restart");
+            match (what, a(2)) {
+                ("plan", Some(p)) if !p.starts_with("--") => {
+                    opts().and_then(|o| guard_apply::plan_cmd(p, &o))
+                }
+                ("apply", Some(p)) if !p.starts_with("--") => {
+                    opts().and_then(|o| guard_apply::apply(p, &o))
+                }
+                ("rollback", _) => guard_apply::rollback(&root(&args), restart),
+                ("status", _) => guard::status(&root(&args), lib)
+                    .and_then(|()| guard_apply::status(&root(&args))),
+                ("enable", _) => {
+                    eprintln!(
+                        "lexcipherctl: warning: `guard enable` is deprecated: it preloads the guard into every \
+                         process through /etc/ld.so.preload. Use `lexcipherctl scan --out plan.json` and \
+                         `lexcipherctl guard apply plan.json` to act only on the programs that need it (ADR 0039)."
+                    );
+                    guard::enable(&root(&args), lib)
+                }
+                ("disable", _) => guard::disable(&root(&args), lib),
                 _ => Err(USAGE.to_string()),
             }
         }

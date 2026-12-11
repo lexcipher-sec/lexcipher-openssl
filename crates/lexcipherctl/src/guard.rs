@@ -1,5 +1,9 @@
 //! `lexcipherctl guard enable|disable|status`: the legacy-API guard is switched on for
 //! every process by listing it in `/etc/ld.so.preload`.
+//!
+//! Deprecated (ADR 0039): a global preload is flagged by endpoint security tools as
+//! dynamic-linker hijacking. `lexcipherctl scan` + `guard apply` (guard_apply.rs) act
+//! only on the programs that call legacy APIs.
 
 use std::path::Path;
 
@@ -88,7 +92,10 @@ pub fn is_enabled(root: &Path) -> bool {
 
 pub fn status(root: &Path, lib: &str) -> Result<(), String> {
     let on = read(root)?.iter().any(|l| is_guard(l, lib));
-    println!("guard: {}", if on { "enabled" } else { "disabled" });
+    println!(
+        "global preload (deprecated): {}",
+        if on { "enabled" } else { "disabled" }
+    );
     Ok(())
 }
 

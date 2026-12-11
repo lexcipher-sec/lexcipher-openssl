@@ -19,7 +19,8 @@ use crate::native;
 use crate::schema::{BackendName, Profile, RuleModeName};
 use lexcipher_format::layout::FORMAT_VERSION;
 use lexcipher_format::parse;
-use lexcipher_format::{Backend, SigAlg};
+use lexcipher_format::registry::{self, AlgClass};
+use lexcipher_format::{AlgMode, Backend, Payload, SigAlg};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -130,8 +131,36 @@ fn openssl() -> String {
     std::env::var("LEXCIPHERCTL_OPENSSL").unwrap_or_else(|_| "openssl".into())
 }
 
-/// SHA-256 and random bytes must come from lexcipher under `cnf` (None = system config).
-fn smoke(cnf: Option<&Path>) -> Result<(), String> {
+/// Digests the smoke test may use, most common first (`openssl dgst` flag, registry name).
+const SMOKE_DIGESTS: [(&str, &str); 6] = [
+    ("-sha256", "SHA2-256"),
+    ("-sha384", "SHA2-384"),
+    ("-sha512", "SHA2-512"),
+    ("-sha3-256", "SHA3-256"),
+    ("-sha3-384", "SHA3-384"),
+    ("-sha3-512", "SHA3-512"),
+];
+
+/// First smoke-test digest the policy does not deny. A hard-coded SHA-256 would make
+/// `apply` refuse every profile that denies it (256-bit-only profiles).
+fn smoke_digest(p: &Payload) -> Result<&'static str, String> {
+    SMOKE_DIGESTS
+        .iter()
+        .find(|(_, name)| {
+            p.alg_mode(
+                AlgClass::Digest,
+                registry::lookup(AlgClass::Digest, name).map(|a| a.idx),
+            ) != AlgMode::Deny
+        })
+        .map(|(flag, _)| *flag)
+        .ok_or_else(|| {
+            "the policy denies every SHA-2/SHA-3 digest; the smoke test has nothing to run (--no-smoke to skip)".into()
+        })
+}
+
+/// A digest the policy allows and random bytes must come from lexcipher under `cnf`
+/// (None = system config).
+fn smoke(cnf: Option<&Path>, digest: &str) -> Result<(), String> {
     let run = |args: &[&str]| -> Result<(), String> {
         let mut c = Command::new(openssl());
         c.args(args)
@@ -162,7 +191,7 @@ fn smoke(cnf: Option<&Path>) -> Result<(), String> {
             ))
         }
     };
-    run(&["dgst", "-sha256", "-propquery", "provider=lexcipher"])?;
+    run(&["dgst", digest, "-propquery", "provider=lexcipher"])?;
     run(&["rand", "-hex", "8"])
 }
 
@@ -277,8 +306,13 @@ pub fn apply(profile: &Profile, policy_path: &str, o: &Opts) -> Result<(), Strin
         &staged_cnf,
         native::openssl_cnf(profile, &gopts)?.as_bytes(),
     )?;
+    let digest = if o.smoke && l.live {
+        smoke_digest(pl)?
+    } else {
+        "-sha256"
+    };
     if o.smoke && l.live {
-        if let Err(e) = smoke(Some(&staged_cnf)) {
+        if let Err(e) = smoke(Some(&staged_cnf), digest) {
             let _ = std::fs::remove_dir_all(l.staging());
             return Err(format!(
                 "smoke test with the staged policy failed — nothing installed:\n{e}"
@@ -345,7 +379,7 @@ pub fn apply(profile: &Profile, policy_path: &str, o: &Opts) -> Result<(), Strin
     // 5. post-check with the system configuration
     if o.smoke && l.live {
         let cnf = (!l.is_el()).then(|| l.cnf());
-        if let Err(e) = smoke(cnf.as_deref()).and_then(|()| no_raw_pkcs11(cnf.as_deref())) {
+        if let Err(e) = smoke(cnf.as_deref(), digest).and_then(|()| no_raw_pkcs11(cnf.as_deref())) {
             let _ = undo(&l, &saved);
             if l.is_el() {
                 let _ = crypto_policies_set(false);
@@ -585,6 +619,39 @@ crypto: {{}}
         let n = builder::encode(&compiled.payload, SigAlg::None, b"", &mut buf).unwrap();
         buf.truncate(n);
         (prof, buf)
+    }
+
+    fn smoke_digest_for(digests: &str) -> Result<&'static str, String> {
+        let y = format!(
+            "schema_version: 1
+profile_id: smoke-test
+epoch: 1
+validity: {{ days: 30 }}
+backend: default
+default_action: allow
+crypto:
+  algorithms:
+    digests: {digests}
+"
+        );
+        let prof = schema::parse(&y).unwrap();
+        let compiled = compile::compile(&prof, 1_800_000_000).unwrap();
+        smoke_digest(&compiled.payload)
+    }
+
+    #[test]
+    fn smoke_digest_follows_policy() {
+        assert_eq!(smoke_digest_for("{ deny: [MD5] }"), Ok("-sha256"));
+        // 256-bit-only profiles deny SHA-256: apply must not fail on its own smoke test.
+        assert_eq!(
+            smoke_digest_for("{ deny: [SHA2-256, SHA2-224, SHA1] }"),
+            Ok("-sha384")
+        );
+        assert_eq!(
+            smoke_digest_for("{ allow: [SHA3-512], default: deny }"),
+            Ok("-sha3-512")
+        );
+        assert!(smoke_digest_for("{ allow: [MD5], default: deny }").is_err());
     }
 
     fn build_v2(epoch: u64) -> Vec<u8> {

@@ -115,7 +115,7 @@ skipped:
 |---|---|---|
 | `block` | one rule per file in `/etc/fapolicyd/rules.d/35-lexcipher.rules` (`deny_audit perm=any all : path=…`), then `fagenrules --load` | package-owned programs; needs fapolicyd |
 | `guard` | `/etc/systemd/system/<unit>.d/50-lexcipher-guard.conf` with `Environment=LD_PRELOAD=<guard>` for that unit only, then `systemctl daemon-reload` (`--restart` also restarts it) | systemd services |
-| `relink` | `patchelf --add-needed <guard>` on the file, after a backup | unpackaged programs (refused for rpm / deb files, which an update would overwrite); needs patchelf |
+| `relink` | `patchelf --add-needed <guard>` on the file, after a backup | unpackaged ELF programs (refused for rpm / deb files, which an update would overwrite, and for scripts); needs patchelf |
 | `audit` | nothing | findings to watch |
 
 ```sh

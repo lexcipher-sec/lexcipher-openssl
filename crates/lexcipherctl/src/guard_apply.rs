@@ -294,13 +294,24 @@ struct Undo {
 }
 
 impl Undo {
-    fn run(self) {
+    /// Restores first: the backups are among the created files.
+    fn run(self) -> Vec<String> {
+        let mut problems = Vec::new();
+        for (target, backup) in self.restored.iter().rev() {
+            if let Err(e) = std::fs::copy(backup, target) {
+                problems.push(format!(
+                    "{}: not restored from {}: {e}",
+                    target.display(),
+                    backup.display()
+                ));
+                // Keep the backup: it is the only copy of the original.
+                return problems;
+            }
+        }
         for p in self.created.iter().rev() {
             let _ = std::fs::remove_file(p);
         }
-        for (target, backup) in self.restored.iter().rev() {
-            let _ = std::fs::copy(backup, target);
-        }
+        problems
     }
 }
 
@@ -440,19 +451,26 @@ pub fn apply(plan_file: &str, o: &Opts) -> Result<(), String> {
             ));
         }
     }
+    for p in &relinks {
+        let t = under(root, p);
+        let mut magic = [0u8; 4];
+        let elf = std::fs::File::open(&t)
+            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut magic))
+            .is_ok()
+            && magic == *b"\x7fELF";
+        if !elf {
+            return Err(format!(
+                "relink: {}: not an ELF file (use block or guard)",
+                t.display()
+            ));
+        }
+    }
+
     if !relinks.is_empty() && !on_path("patchelf") {
         return Err(format!(
             "relink: patchelf is not installed (needed for: {})",
             relinks.join(", ")
         ));
-    }
-    for p in &relinks {
-        if !under(root, p).is_file() {
-            return Err(format!(
-                "relink: {}: no such file",
-                under(root, p).display()
-            ));
-        }
     }
 
     if o.dry_run {
@@ -550,7 +568,7 @@ pub fn apply(plan_file: &str, o: &Opts) -> Result<(), String> {
         save_state(root, &state)
     })();
     if let Err(e) = r {
-        undo.run();
+        let undo_problems = undo.run();
         // The reloads see the restored files again.
         let mut log = Vec::new();
         if !blocks.is_empty() {
@@ -558,6 +576,12 @@ pub fn apply(plan_file: &str, o: &Opts) -> Result<(), String> {
         }
         if !guards.is_empty() {
             let _ = run_cmd(root, &["systemctl", "daemon-reload"], &mut log);
+        }
+        if !undo_problems.is_empty() {
+            return Err(format!(
+                "{e}\nundo incomplete:\n  {}",
+                undo_problems.join("\n  ")
+            ));
         }
         return Err(format!(
             "{e}\nnothing applied: every change of this run was undone"
@@ -871,6 +895,37 @@ mod tests {
         assert_eq!(before, snapshot(&root));
         assert!(load_state(&root).unwrap().is_none());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn undo_restores_before_removing_backups() {
+        let root = tmp("undo-order");
+        std::fs::create_dir_all(&root).unwrap();
+        let target = root.join("bin");
+        let backup = root.join("bin.backup");
+        std::fs::write(&backup, b"original").unwrap();
+        std::fs::write(&target, b"half-patched").unwrap();
+        let undo = Undo {
+            created: vec![backup.clone()],
+            restored: vec![(target.clone(), backup.clone())],
+        };
+        assert!(undo.run().is_empty());
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn relink_refuses_a_non_elf_file() {
+        let root = tmp("notelf");
+        let plan = setup(
+            &root,
+            r#"{"path":"/opt/s.sh","kind":"legacy_import","decision":"deny","owner":"none","unit":null,"action":"relink"}"#,
+        );
+        std::fs::create_dir_all(root.join("opt")).unwrap();
+        std::fs::write(root.join("opt/s.sh"), b"#!/bin/sh\n").unwrap();
+        let e = apply(&plan, &opts(&root)).unwrap_err();
+        assert!(e.contains("not an ELF file"), "{e}");
+        assert!(load_state(&root).unwrap().is_none());
     }
 
     #[test]

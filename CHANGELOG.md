@@ -19,6 +19,16 @@ schema and the CLI may change in minor releases.
 
 ### Added
 
+- `lexcipherctl scan [PATHS...]`: a read-only scan of ELF files for programs and
+  libraries that bypass the provider: imports of deprecated low-level functions
+  (`legacy_import`, table of 238 functions generated from OpenSSL 3.5's `libcrypto.num`
+  by `tools/legacy-symbols.py`), a linked-in OpenSSL / BoringSSL / LibreSSL
+  (`static_crypto`) and own provider loads (`loads_providers`). With `--policy` each
+  finding gets the policy's decision and a suggested action (`block`, `guard`, `relink`,
+  `audit`) from its package owner and systemd unit; `--out plan.json`, `--root DIR` for an
+  image, `--fail-on` for CI gates. Tested against a ground-truth corpus
+  (`tests/scan-corpus`) in CI on EL10 and Debian 13.
+
 - PKCS#11 token keys under the policy: the provider can be loaded a second time with
   `hsm = hsm:pkcs11` (provider name `lexcipher-pkcs11`). It loads pkcs11-provider into its
   own inner library context (OpenSSL >= 3.2) and wraps its signature, asym-cipher,

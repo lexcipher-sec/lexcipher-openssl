@@ -1,0 +1,455 @@
+{
+  "version": 1,
+  "about": "Ground truth for tests/scan-corpus/run.py: what `lexcipherctl scan` must report for each corpus file under examples/strict.yaml. expect=[] means no finding; known_miss marks a real bypass a static scan cannot see; optional cases are skipped when the local OpenSSL build lacks the API.",
+  "cases": [
+    {
+      "name": "md4",
+      "src": "md4.c",
+      "path": "/usr/bin/md4",
+      "expect": [
+        {
+          "kind": "legacy_import",
+          "symbols": [
+            "MD4_Final",
+            "MD4_Init",
+            "MD4_Update"
+          ],
+          "algorithms": [
+            "digest:MD4"
+          ]
+        }
+      ],
+      "decision": "deny",
+      "run": "bypass",
+      "optional": true
+    },
+    {
+      "name": "md5",
+      "src": "md5.c",
+      "path": "/usr/bin/md5",
+      "expect": [
+        {
+          "kind": "legacy_import",
+          "symbols": [
+            "MD5_Final",
+            "MD5_Init",
+            "MD5_Update"
+          ],
+          "algorithms": [
+            "digest:MD5"
+          ]
+        }
+      ],
+      "decision": "deny",
+      "run": "bypass"
+    },
+    {
+      "name": "sha1",
+      "src": "sha1.c",
+      "path": "/usr/bin/sha1",
+      "expect": [
+        {
+          "kind": "legacy_import",
+          "symbols": [
+            "SHA1_Final",
+            "SHA1_Init",
+            "SHA1_Update"
+          ],
+          "algorithms": [
+            "digest:SHA1"
+          ]
+        }
+      ],
+      "decision": "audit",
+      "run": "bypass"
+    },
+    {
+      "name": "aes",
+      "src": "aes.c",
+      "path": "/usr/bin/aes",
+      "expect": [
+        {
+          "kind": "legacy_import",
+          "symbols": [
+            "AES_encrypt",
+            "AES_set_encrypt_key"
+          ],
+          "algorithms": [
+            "cipher:AES"
+          ]
+        }
+      ],
+      "decision": "allow",
+      "run": "bypass"
+    },
+    {
+      "name": "des",
+      "src": "des.c",
+      "path": "/usr/bin/des",
+      "expect": [
+        {
+          "kind": "legacy_import",
+          "symbols": [
+            "DES_ecb_encrypt",
+            "DES_set_key_unchecked"
+          ],
+          "algorithms": [
+            "cipher:DES"
+          ]
+        }
+      ],
+      "decision": "deny",
+      "run": "bypass",
+      "optional": true
+    },
+    {
+      "name": "rc4",
+      "src": "rc4.c",
+      "path": "/usr/bin/rc4",
+      "expect": [
+        {
+          "kind": "legacy_import",
+          "symbols": [
+            "RC4",
+            "RC4_set_key"
+          ],
+          "algorithms": [
+            "cipher:RC4"
+          ]
+        }
+      ],
+      "decision": "deny",
+      "run": "bypass",
+      "optional": true
+    },
+    {
+      "name": "blowfish",
+      "src": "bf.c",
+      "path": "/usr/bin/blowfish",
+      "expect": [
+        {
+          "kind": "legacy_import",
+          "symbols": [
+            "BF_ecb_encrypt",
+            "BF_set_key"
+          ],
+          "algorithms": [
+            "cipher:BF"
+          ]
+        }
+      ],
+      "decision": "deny",
+      "run": "bypass",
+      "optional": true
+    },
+    {
+      "name": "hmac",
+      "src": "hmac.c",
+      "path": "/usr/bin/hmac",
+      "expect": [
+        {
+          "kind": "legacy_import",
+          "symbols": [
+            "HMAC_Final",
+            "HMAC_Init_ex",
+            "HMAC_Update"
+          ],
+          "algorithms": [
+            "mac:HMAC"
+          ]
+        }
+      ],
+      "decision": "audit",
+      "run": "bypass"
+    },
+    {
+      "name": "cmac",
+      "src": "cmac.c",
+      "path": "/usr/bin/cmac",
+      "expect": [
+        {
+          "kind": "legacy_import",
+          "symbols": [
+            "CMAC_Final",
+            "CMAC_Init",
+            "CMAC_Update"
+          ],
+          "algorithms": [
+            "mac:CMAC"
+          ]
+        }
+      ],
+      "decision": "allow",
+      "run": "bypass"
+    },
+    {
+      "name": "rsa",
+      "src": "rsa.c",
+      "path": "/usr/bin/rsa",
+      "expect": [
+        {
+          "kind": "legacy_import",
+          "symbols": [
+            "RSA_generate_key_ex",
+            "RSA_public_encrypt",
+            "RSA_sign"
+          ],
+          "algorithms": [
+            "asym_cipher:RSA",
+            "keymgmt:RSA",
+            "signature:RSA"
+          ]
+        }
+      ],
+      "decision": "audit",
+      "run": "bypass"
+    },
+    {
+      "name": "dsa",
+      "src": "dsa.c",
+      "path": "/usr/bin/dsa",
+      "expect": [
+        {
+          "kind": "legacy_import",
+          "symbols": [
+            "DSA_generate_key",
+            "DSA_generate_parameters_ex",
+            "DSA_sign"
+          ],
+          "algorithms": [
+            "keymgmt:DSA",
+            "signature:DSA"
+          ]
+        }
+      ],
+      "decision": "deny",
+      "run": "bypass"
+    },
+    {
+      "name": "dh",
+      "src": "dh.c",
+      "path": "/usr/bin/dh",
+      "expect": [
+        {
+          "kind": "legacy_import",
+          "symbols": [
+            "DH_compute_key",
+            "DH_generate_key"
+          ],
+          "algorithms": [
+            "keyexch:DH",
+            "keymgmt:DH"
+          ]
+        }
+      ],
+      "decision": "deny",
+      "run": "bypass"
+    },
+    {
+      "name": "ec",
+      "src": "ec.c",
+      "path": "/usr/bin/ec",
+      "expect": [
+        {
+          "kind": "legacy_import",
+          "symbols": [
+            "ECDSA_do_sign",
+            "EC_KEY_generate_key"
+          ],
+          "algorithms": [
+            "keymgmt:EC",
+            "signature:ECDSA"
+          ]
+        }
+      ],
+      "decision": "audit",
+      "run": "bypass"
+    },
+    {
+      "name": "engine",
+      "src": "engine.c",
+      "path": "/usr/bin/engine",
+      "expect": [
+        {
+          "kind": "legacy_import",
+          "symbols": [
+            "ENGINE_by_id"
+          ],
+          "algorithms": [
+            "outside:ENGINE"
+          ]
+        }
+      ],
+      "decision": "deny",
+      "run": "may_fail",
+      "optional": true
+    },
+    {
+      "name": "provider_load",
+      "src": "provider_load.c",
+      "path": "/usr/bin/provider_load",
+      "expect": [
+        {
+          "kind": "loads_providers",
+          "symbols": [
+            "OSSL_PROVIDER_load"
+          ],
+          "algorithms": []
+        }
+      ],
+      "decision": "unknown",
+      "run": "bypass"
+    },
+    {
+      "name": "libmd5lib",
+      "src": "md5lib.c",
+      "path": "/usr/lib64/libmd5lib.so",
+      "expect": [
+        {
+          "kind": "legacy_import",
+          "symbols": [
+            "MD5_Final",
+            "MD5_Init",
+            "MD5_Update"
+          ],
+          "algorithms": [
+            "digest:MD5"
+          ]
+        }
+      ],
+      "decision": "deny",
+      "run": "none",
+      "shared": true
+    },
+    {
+      "name": "uses_md5lib",
+      "src": "uses_md5lib.c",
+      "path": "/usr/bin/uses_md5lib",
+      "expect": [],
+      "run": "bypass",
+      "links_md5lib": true,
+      "note": "calls MD5 only through libmd5lib.so: the finding is on the library"
+    },
+    {
+      "name": "md5_stripped",
+      "src": "md5.c",
+      "path": "/usr/bin/md5_stripped",
+      "expect": [
+        {
+          "kind": "legacy_import",
+          "symbols": [
+            "MD5_Final",
+            "MD5_Init",
+            "MD5_Update"
+          ],
+          "algorithms": [
+            "digest:MD5"
+          ]
+        }
+      ],
+      "decision": "deny",
+      "run": "bypass",
+      "strip": true
+    },
+    {
+      "name": "evp_digest",
+      "src": "evp_digest.c",
+      "path": "/usr/bin/evp_digest",
+      "expect": [],
+      "run": "none"
+    },
+    {
+      "name": "evp_cipher",
+      "src": "evp_cipher.c",
+      "path": "/usr/bin/evp_cipher",
+      "expect": [],
+      "run": "none"
+    },
+    {
+      "name": "evp_mac",
+      "src": "evp_mac.c",
+      "path": "/usr/bin/evp_mac",
+      "expect": [],
+      "run": "none"
+    },
+    {
+      "name": "evp_pkey",
+      "src": "evp_pkey.c",
+      "path": "/usr/bin/evp_pkey",
+      "expect": [],
+      "run": "none"
+    },
+    {
+      "name": "evp_stripped",
+      "src": "evp_digest.c",
+      "path": "/usr/bin/evp_stripped",
+      "expect": [],
+      "run": "none",
+      "strip": true
+    },
+    {
+      "name": "hello",
+      "src": "hello.c",
+      "path": "/usr/bin/hello",
+      "expect": [],
+      "run": "none",
+      "libs": []
+    },
+    {
+      "name": "script.sh",
+      "src": null,
+      "path": "/opt/tools/script.sh",
+      "expect": [],
+      "run": "none",
+      "script": "#!/bin/sh\necho MD5_Init RSA_sign OpenSSL 3.5.0 1 Apr 2025\n"
+    },
+    {
+      "name": "dlsym_md5",
+      "src": "dlsym_md5.c",
+      "path": "/usr/bin/dlsym_md5",
+      "expect": [],
+      "run": "bypass",
+      "known_miss": "MD5_Init looked up with dlsym at run time: no import to see",
+      "libs": [
+        "-ldl"
+      ]
+    },
+    {
+      "name": "static_openssl",
+      "src": "static_openssl.c",
+      "path": "/usr/bin/static_openssl",
+      "expect": [
+        {
+          "kind": "static_crypto",
+          "symbols": "*",
+          "algorithms": [
+            "outside:OpenSSL"
+          ]
+        }
+      ],
+      "decision": "deny",
+      "run": "bypass",
+      "optional": true,
+      "static": true
+    },
+    {
+      "name": "static_openssl_stripped",
+      "src": "static_openssl.c",
+      "path": "/usr/bin/static_openssl_stripped",
+      "expect": [
+        {
+          "kind": "static_crypto",
+          "symbols": "*",
+          "algorithms": [
+            "outside:OpenSSL"
+          ]
+        }
+      ],
+      "decision": "deny",
+      "run": "bypass",
+      "optional": true,
+      "static": true,
+      "strip": true
+    }
+  ]
+}

@@ -110,7 +110,13 @@ journalctl -u md5d.service --no-pager -n 5 | sed 's/^/      /'
 expect fail "block: fapolicyd refuses to execute the program" "$BIN/md5-block"
 "$BIN/md5-block" 2>&1 | sed 's/^/      /'
 { echo "fapolicyd: $(systemctl is-active fapolicyd)"; sudo grep -n . /etc/fapolicyd/compiled.rules
-  sudo fapolicyd-cli --list 2>&1 | tail -5; sudo journalctl -u fapolicyd --no-pager -n 15; } | sed 's/^/      /'
+  sleep 2; "$BIN/md5-block" >/dev/null 2>&1; echo "diag: second try after 2 s: rc=$?"
+  sudo systemctl restart fapolicyd; sleep 3; "$BIN/md5-block" >/dev/null 2>&1; echo "diag: after restart: rc=$?"
+  sudo cp "$BIN/md5-block" /tmp/md5-fresh; echo "deny_audit perm=any all : path=/tmp/md5-fresh" | sudo tee /etc/fapolicyd/rules.d/36-diag.rules >/dev/null
+  sudo fagenrules --load; sleep 2; /tmp/md5-fresh >/dev/null 2>&1; echo "diag: never-run file after HUP: rc=$?"
+  sudo rm -f /etc/fapolicyd/rules.d/36-diag.rules /tmp/md5-fresh; sudo fagenrules --load
+  grep -E '^(watch_fs|permissive|integrity|trust|do_stat_report)' /etc/fapolicyd/fapolicyd.conf; findmnt -no FSTYPE /opt
+  sudo journalctl -u fapolicyd --no-pager -n 25; } 2>&1 | sed 's/^/      /'
 expect ok   "block: other programs still run"                 "$BIN/md5-plain"
 expect ok   "relink: the guard is DT_NEEDED"                  sh -c "readelf -d '$BIN/md5-relink' | grep -q liblexcipher_guard"
 expect fail "relink: MD5_Init refused without LD_PRELOAD"     "$BIN/md5-relink"

@@ -574,15 +574,22 @@ fn crypto_policies_set(with_lexcipher: bool) -> Result<(), String> {
         parts.push("LEXCIPHER");
     }
     let target = parts.join(":");
-    let st = Command::new("update-crypto-policies")
+    // Its output only matters when it fails: it is a Python program, and a profile that
+    // denies MD5/SHA-1 makes hashlib print a traceback per hash on every successful run.
+    let out = Command::new("update-crypto-policies")
         .args(["--set", &target])
-        .stdout(Stdio::null())
-        .status()
+        .stdin(Stdio::null())
+        .output()
         .map_err(|e| format!("update-crypto-policies: {e}"))?;
-    if st.success() {
+    if out.status.success() {
         Ok(())
     } else {
-        Err(format!("update-crypto-policies --set {target} failed"))
+        let err = String::from_utf8_lossy(&out.stderr);
+        let tail: Vec<&str> = err.lines().rev().take(8).collect();
+        Err(format!(
+            "update-crypto-policies --set {target} failed:\n{}",
+            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+        ))
     }
 }
 

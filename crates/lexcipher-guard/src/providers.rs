@@ -11,7 +11,8 @@
 //!   `_new_child`, e.g. lexcipher's own inner context with the real backend) are exempt.
 //! * A new application library context loads the pinned configuration immediately, so it
 //!   never falls back to `default`.
-//! * `OPENSSL_INIT_NO_LOAD_CONFIG`, `OPENSSL_INIT_set_config_filename` and
+//! * `OPENSSL_INIT_NO_LOAD_CONFIG`, `OPENSSL_INIT_set_config_filename`,
+//!   `OPENSSL_INIT_set_config_appname`, `OPENSSL_INIT_set_config_file_flags` and
 //!   `OPENSSL_no_config` are ignored; `OPENSSL_CONF` is pinned in [`crate::env`].
 //! * After an application loads a configuration file itself, the context must not have
 //!   default / legacy / FIPS active; if it has, the process is stopped (an activated
@@ -375,13 +376,35 @@ pub unsafe extern "C" fn OPENSSL_init_ssl(opts: u64, settings: P) -> c_int {
     }
 }
 
-/// The init-time config file comes from `OPENSSL_CONF` (pinned) only.
+/// The init-time config file comes from `OPENSSL_CONF` (pinned) only, always using the
+/// default `openssl_conf` root section and OpenSSL's default flags.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn OPENSSL_INIT_set_config_filename(
     _settings: P,
     _file: *const c_char,
 ) -> c_int {
     1
+}
+
+/// Ignore caller-supplied config section names (e.g. Debian/Ubuntu Node.js `"nodejs_conf"`
+/// or an arbitrary `"bogus"` appname), leaving `settings->appname` at `NULL` so OpenSSL
+/// always loads `openssl_conf` from the pinned configuration.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn OPENSSL_INIT_set_config_appname(
+    _settings: P,
+    _appname: *const c_char,
+) -> c_int {
+    1
+}
+
+/// Ignore caller-supplied config file flags so an application cannot clear
+/// `CONF_MFLAGS_DEFAULT_SECTION` or set `CONF_MFLAGS_NO_DSO` to skip loading the
+/// pinned configuration's providers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn OPENSSL_INIT_set_config_file_flags(
+    _settings: P,
+    _flags: core::ffi::c_ulong,
+) {
 }
 
 #[unsafe(no_mangle)]
@@ -428,6 +451,22 @@ mod tests {
             OPENSSL_INIT_LOAD_CONFIG | 0x2
         );
         assert_eq!(pin_init_opts(0x2), 0x2);
+    }
+
+    #[test]
+    fn init_config_overrides_are_noops() {
+        // SAFETY: no-op shims ignore their pointer arguments.
+        unsafe {
+            assert_eq!(
+                OPENSSL_INIT_set_config_filename(null_mut(), c"/dev/null".as_ptr()),
+                1
+            );
+            assert_eq!(
+                OPENSSL_INIT_set_config_appname(null_mut(), c"bogus".as_ptr()),
+                1
+            );
+            OPENSSL_INIT_set_config_file_flags(null_mut(), 0x18);
+        }
     }
 
     #[test]

@@ -86,6 +86,13 @@ schema and the CLI may change in minor releases.
 
 ### Fixed
 
+- lexcipher-guard: ignore `OPENSSL_INIT_set_config_appname` and
+  `OPENSSL_INIT_set_config_file_flags` (alongside `OPENSSL_INIT_set_config_filename`).
+  Calling both with a non-default section name and flags that drop
+  `CONF_MFLAGS_DEFAULT_SECTION` (as stock Debian/Ubuntu `node` v18 does with
+  `"nodejs_conf"`, or setting `CONF_MFLAGS_NO_DSO`) skipped `openssl_conf` and fell back
+  to OpenSSL's `default` provider.
+
 - lexcipher-guard on Debian / Ubuntu: their libcrypto calls its own exported functions
   through the PLT, so the guard also caught libcrypto calling itself. Loading the
   provider spun forever (its inner library context was seeded with the lexcipher

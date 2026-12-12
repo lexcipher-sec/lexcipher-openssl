@@ -42,6 +42,12 @@ const INT_CONSTS: &[&str] = &[
     "OSSL_FUNC_KEYMGMT_NEW",
     // newctx of every operation (audit-mode use events)
     "OSSL_FUNC_DIGEST_NEWCTX",
+    // digest (table-denied digests: refused at use, see ops.rs)
+    "OSSL_FUNC_DIGEST_UPDATE",
+    "OSSL_FUNC_DIGEST_FINAL",
+    "OSSL_FUNC_DIGEST_DIGEST",
+    "OSSL_FUNC_DIGEST_FREECTX",
+    "OSSL_FUNC_DIGEST_DUPCTX",
     "OSSL_FUNC_CIPHER_NEWCTX",
     "OSSL_FUNC_RAND_NEWCTX",
     "OSSL_FUNC_KEM_NEWCTX",
@@ -127,6 +133,8 @@ const OPT_INT_CONSTS: &[&str] = &[
     "OSSL_FUNC_KEYEXCH_DERIVE_SKEY",
     "OSSL_FUNC_KDF_DERIVE_SKEY",
     "OSSL_FUNC_MAC_INIT_SKEY",
+    // 3.3+: XOF squeeze
+    "OSSL_FUNC_DIGEST_SQUEEZE",
 ];
 
 const STR_CONSTS: &[&str] = &[

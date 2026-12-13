@@ -32,7 +32,7 @@ every operation, whether the policy allows it:
 
 | Layer | What is checked | How |
 |---|---|---|
-| Algorithm tables | Digests, ciphers, MACs, KDFs, signatures, KEMs… | Denied algorithms are never offered: the fetch fails |
+| Algorithm tables | Digests, ciphers, MACs, KDFs, signatures, KEMs… | Denied algorithms are never offered: the fetch fails. Denied digests are listed but refused at use, so code that only probes for them (Python `hashlib.md5`) still loads |
 | Operations | RSA / EC key sizes, curves, paddings, digests, PBKDF2 iterations, HMAC keys | Checked at `init` / keygen time |
 | TLS capabilities | TLS groups and signature algorithms | Filtered from what the provider advertises to libssl |
 | TLS configuration | Protocol versions, cipher suites | Generated libssl / crypto-policies configuration |

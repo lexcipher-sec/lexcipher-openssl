@@ -13,6 +13,10 @@
 //!   `encrypt`, …): parameters such as the RSA padding or the KDF iteration count can
 //!   change after `init`, so checking only at `init` would be bypassable.
 //! * Algorithms in table mode `audit` emit a `audit_use` event from `newctx`.
+//! * Digests in table mode `deny` are exported but refused at use (`update`, `final`,
+//!   `squeeze`; the one-shot `digest` is removed). Software that only probes for a digest
+//!   (CPython's `hashlib` creates an empty MD5 at import, and drops `hashlib.md5` when that
+//!   fails) keeps working; hashing anything fails closed.
 
 use crate::audit::{self, Decision};
 use crate::{Reason, dispatch_fn, errors, ffi_guard, state};
@@ -68,6 +72,8 @@ pub(crate) enum Kind {
     Pbkdf2,
     Hmac,
     RsaAsym,
+    /// Digest in table mode `deny`: exported, refused at `update` / `final` / `squeeze`.
+    DeniedDigest,
 }
 
 impl Kind {
@@ -539,6 +545,7 @@ fn free_id(op: c_int) -> c_int {
         x if x == OSSL_OP_KEYEXCH => OSSL_FUNC_KEYEXCH_FREECTX,
         x if x == OSSL_OP_KDF => OSSL_FUNC_KDF_FREECTX,
         x if x == OSSL_OP_MAC => OSSL_FUNC_MAC_FREECTX,
+        x if x == OSSL_OP_DIGEST => OSSL_FUNC_DIGEST_FREECTX,
         _ => OSSL_FUNC_ASYM_CIPHER_FREECTX,
     }
 }
@@ -549,6 +556,7 @@ fn dup_id(op: c_int) -> c_int {
         x if x == OSSL_OP_KEYEXCH => OSSL_FUNC_KEYEXCH_DUPCTX,
         x if x == OSSL_OP_KDF => OSSL_FUNC_KDF_DUPCTX,
         x if x == OSSL_OP_MAC => OSSL_FUNC_MAC_DUPCTX,
+        x if x == OSSL_OP_DIGEST => OSSL_FUNC_DIGEST_DUPCTX,
         _ => OSSL_FUNC_ASYM_CIPHER_DUPCTX,
     }
 }
@@ -966,6 +974,54 @@ unsafe extern "C" fn mac_final(
 }
 
 // ------------------------------------------------------------------------------------
+// table-denied digests: refused at use
+
+fn deny_digest(ctx: *mut c_void) -> c_int {
+    let Some(i) = info(ctx) else {
+        errors::raise(
+            Reason::OperationFail,
+            "lexcipher: unknown operation context",
+        );
+        return 0;
+    };
+    let s = slot(i.slot);
+    let profile = state::with_state(i.provctx as *mut c_void, |st| {
+        audit::event(
+            &st.policy,
+            st.hsm,
+            s.class.label(),
+            s.name,
+            Decision::EnforceDeny,
+            "table",
+            None,
+        );
+        st.policy.profile_id().to_owned()
+    })
+    .unwrap_or_default();
+    errors::raise(
+        Reason::OperationFail,
+        &format!(
+            "lexcipher: digest {} denied by policy [rule table, profile {profile}]",
+            s.name
+        ),
+    );
+    0
+}
+
+unsafe extern "C" fn denied_update(ctx: *mut c_void, _in: *const u8, _inl: usize) -> c_int {
+    ffi_guard(0, || deny_digest(ctx))
+}
+
+unsafe extern "C" fn denied_final(
+    ctx: *mut c_void,
+    _out: *mut u8,
+    _outl: *mut usize,
+    _outsize: usize,
+) -> c_int {
+    ffi_guard(0, || deny_digest(ctx))
+}
+
+// ------------------------------------------------------------------------------------
 // asym cipher (RSA encrypt/decrypt rule)
 
 macro_rules! asym_init {
@@ -1157,6 +1213,8 @@ pub(crate) fn kind_for(op: c_int, canonical: Option<&str>, mode: AlgMode) -> Opt
         x if x == OSSL_OP_KDF && c == "PBKDF2" => Kind::Pbkdf2,
         x if x == OSSL_OP_MAC && c == "HMAC" => Kind::Hmac,
         x if x == OSSL_OP_ASYM_CIPHER && c == "RSA" => Kind::RsaAsym,
+        x if x == OSSL_OP_DIGEST && mode == AlgMode::Deny => Kind::DeniedDigest,
+        _ if mode == AlgMode::Deny => return None,
         _ if mode == AlgMode::Audit => Kind::AuditOnly,
         _ => return None,
     };
@@ -1296,6 +1354,16 @@ pub(crate) fn wrap(
                     _ if opt(OSSL_FUNC_MAC_INIT_SKEY) => {
                         d = d.add(1);
                         continue;
+                    }
+                    _ => *d,
+                },
+                x if x == OSSL_OP_DIGEST => match id {
+                    _ if is(OSSL_FUNC_DIGEST_UPDATE) => dispatch_fn!(id, denied_update as In3),
+                    _ if is(OSSL_FUNC_DIGEST_FINAL) => dispatch_fn!(id, denied_final as Out4),
+                    _ if opt(OSSL_FUNC_DIGEST_SQUEEZE) => dispatch_fn!(id, denied_final as Out4),
+                    _ if is(OSSL_FUNC_DIGEST_DIGEST) => {
+                        d = d.add(1);
+                        continue; // one-shot without a ctx: removed
                     }
                     _ => *d,
                 },

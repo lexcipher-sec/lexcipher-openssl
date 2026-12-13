@@ -42,7 +42,26 @@ expect ok   "registry covers every algorithm of this OpenSSL" "$TARGET/debug/lex
 expect fail "default provider NOT auto-loaded when lexcipher refuses init" env LEXCIPHER_TEST_POLICY_PATH=/nonexistent sh -c 'openssl list -providers | grep -q "default"'
 expect ok   "provider loads and is the only active one"   sh -c 'openssl list -providers | grep -q lexcipher && ! openssl list -providers | grep -qE "^  (default|fips)$"'
 expect ok   "SHA-256 works"                                sh -c 'echo hi | openssl dgst -sha256'
-expect fail "MD5 denied (absent from tables)"              sh -c 'echo hi | openssl dgst -md5'
+expect fail "MD5 denied (refused at use)"                  sh -c 'echo hi | openssl dgst -md5'
+# A denied digest is exported and refused at use (#52): software that only probes for it
+# (CPython's hashlib creates an empty MD5 at import) keeps working; hashing fails.
+if [ "$BACKEND" = default ]; then
+  expect ok   "denied MD5 still listed (probe finds it)"   sh -c 'openssl list -digest-algorithms | grep -q "MD5.*@ lexcipher"'
+  PY=
+  for c in /usr/bin/python3 python3; do
+    if command -v "$c" >/dev/null && "$c" -c 'import _hashlib' 2>/dev/null \
+       && ldd "$("$c" -c 'import _hashlib; print(_hashlib.__file__)')" 2>/dev/null | grep -q libcrypto; then PY=$c; break; fi
+  done
+  if [ -n "$PY" ]; then
+    expect ok   "python: hashlib.md5 present when MD5 is denied" "$PY" -c 'from hashlib import md5'
+    expect fail "python: md5(data) denied"                       "$PY" -c 'import hashlib; hashlib.md5(b"x")'
+    expect fail "python: md5().hexdigest() denied"               "$PY" -c 'import hashlib; hashlib.md5().hexdigest()'
+    expect fail "python: md5(usedforsecurity=False) denied"      "$PY" -c 'import hashlib; hashlib.md5(b"x", usedforsecurity=False)'
+    expect ok   "python: sha256 unaffected"                      "$PY" -c 'import hashlib; hashlib.sha256(b"x").digest()'
+  else
+    echo "SKIP  python hashlib checks (no python3 with a dynamically linked _hashlib)"
+  fi
+fi
 expect fail "DES-EDE3-CBC denied"                          sh -c 'echo hi | openssl enc -des-ede3-cbc -pass pass:x -pbkdf2'
 expect ok   "AES-256-GCM listed"                           sh -c 'openssl list -cipher-algorithms | grep -qi "AES-256-GCM"'
 if [ "$BACKEND" = default ]; then # ARIA/CAMELLIA are not in any FIPS provider

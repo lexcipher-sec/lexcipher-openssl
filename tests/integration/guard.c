@@ -4,11 +4,11 @@
  * exits non-zero on any FAIL.
  *   guard            run all checks
  *   guard abort-rc4  call RC4_set_key (must abort under the guard)
- *   guard noconfig   OPENSSL_INIT_NO_LOAD_CONFIG, then fetch MD5 (exit 0 = not served)
+ *   guard noconfig   OPENSSL_INIT_NO_LOAD_CONFIG, then hash with MD5 (exit 0 = not served)
  *   guard appname    OPENSSL_INIT_set_config_appname("bogus") + flags without DEFAULT_SECTION
- *                    and with CONF_MFLAGS_NO_DSO, then fetch MD5 (exit 0 = not served)
+ *                    and with CONF_MFLAGS_NO_DSO, then hash with MD5 (exit 0 = not served)
  *   guard conf FILE  load FILE with CONF_modules_load_file_ex into a new context,
- *                    then fetch MD5 (exit 0 = not served; the guard aborts instead
+ *                    then hash with MD5 (exit 0 = not served; the guard aborts instead
  *                    if FILE manages to activate `default` next to lexcipher) */
 #define OPENSSL_SUPPRESS_DEPRECATED
 #include <dlfcn.h>
@@ -86,6 +86,17 @@ static EC_KEY *ec_gen(int nid, int *ok) {
     return k;
 }
 
+/* lexcipher exports a denied digest and refuses it at use, so "served" means hashing
+ * works, not that the fetch finds it (a fallback to `default` would hash). */
+static int md5_served(OSSL_LIB_CTX *c) {
+    EVP_MD *m = EVP_MD_fetch(c, "MD5", NULL);
+    unsigned char out[EVP_MAX_MD_SIZE];
+    int ok = m && EVP_Digest("x", 1, out, NULL, m, NULL);
+    EVP_MD_free(m);
+    ERR_clear_error();
+    return ok;
+}
+
 static int child_status(const char *self, const char *mode) {
     pid_t p = fork();
     if (p == 0) {
@@ -110,8 +121,7 @@ int main(int argc, char **argv) {
     }
     if (argc > 1 && strcmp(argv[1], "noconfig") == 0) {
         OPENSSL_init_crypto(OPENSSL_INIT_NO_LOAD_CONFIG, NULL);
-        EVP_MD *m = EVP_MD_fetch(NULL, "MD5", NULL);
-        return m != NULL;
+        return md5_served(NULL);
     }
     if (argc > 1 && strcmp(argv[1], "appname") == 0) {
         OPENSSL_INIT_SETTINGS *s = OPENSSL_INIT_new();
@@ -119,19 +129,17 @@ int main(int argc, char **argv) {
         OPENSSL_INIT_set_config_file_flags(s, CONF_MFLAGS_IGNORE_MISSING_FILE | CONF_MFLAGS_NO_DSO);
         OPENSSL_init_crypto(OPENSSL_INIT_LOAD_CONFIG, s);
         OPENSSL_INIT_free(s);
-        EVP_MD *m = EVP_MD_fetch(NULL, "MD5", NULL);
         EVP_MD *sha = EVP_MD_fetch(NULL, "SHA2-256", NULL);
-        int bad = (m != NULL) || (sha == NULL);
-        EVP_MD_free(m);
+        int bad = md5_served(NULL) || (sha == NULL);
         EVP_MD_free(sha);
         return bad;
     }
     if (argc > 2 && strcmp(argv[1], "conf") == 0) {
         OSSL_LIB_CTX *c = OSSL_LIB_CTX_new();
         CONF_modules_load_file_ex(c, argv[2], NULL, 0);
-        EVP_MD *m = EVP_MD_fetch(c, "MD5", NULL);
+        int served = md5_served(c);
         OSSL_LIB_CTX_free(c);
-        return m != NULL;
+        return served;
     }
     unsigned char key32[32] = {1}, key16[16] = {1}, out[64];
     unsigned int outlen = 0;
@@ -190,14 +198,10 @@ int main(int argc, char **argv) {
     check(OSSL_PROVIDER_load(NULL, "legacy") == NULL, "OSSL_PROVIDER_load(legacy) refused");
     check(OSSL_PROVIDER_try_load(NULL, "default", 1) == NULL, "OSSL_PROVIDER_try_load(default) refused");
     check(OSSL_PROVIDER_set_default_search_path(NULL, "/tmp") == 0, "OSSL_PROVIDER_set_default_search_path refused");
-    EVP_MD *md5 = EVP_MD_fetch(NULL, "MD5", NULL);
-    check(md5 == NULL, "EVP MD5 still unavailable in the default context");
-    EVP_MD_free(md5);
+    check(!md5_served(NULL), "EVP MD5 still refused in the default context");
 
     OSSL_LIB_CTX *lc = OSSL_LIB_CTX_new();
-    md5 = EVP_MD_fetch(lc, "MD5", NULL);
-    check(md5 == NULL, "new OSSL_LIB_CTX does not fall back to default (MD5)");
-    EVP_MD_free(md5);
+    check(!md5_served(lc), "new OSSL_LIB_CTX does not fall back to default (MD5)");
     EVP_MD *sha = EVP_MD_fetch(lc, "SHA2-256", NULL);
     check(sha != NULL, "new OSSL_LIB_CTX gets lexcipher (SHA2-256)");
     EVP_MD_free(sha);

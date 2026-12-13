@@ -86,6 +86,14 @@ schema and the CLI may change in minor releases.
 
 ### Fixed
 
+- lexcipher-provider: a digest the table denies (MD5 in most profiles) is now exported and
+  refused when it is used (`update`, `final`, `squeeze`; the one-shot `digest` entry is
+  removed), instead of being left out of the algorithm table. CPython on RHEL / AlmaLinux
+  has no builtin `_md5` and creates an empty MD5 at `import hashlib`; when that fetch failed,
+  `hashlib.md5` disappeared and Django 4.2 / 5.2 failed at import even though they never
+  hash with MD5. Hashing with a denied digest still fails, with an `enforce_deny` audit
+  event (rule `table`). `openssl list -digest-algorithms` now shows denied digests under
+  lexcipher. Other algorithm classes are unchanged. (#52)
 - lexcipher-guard: ignore `OPENSSL_INIT_set_config_appname` and
   `OPENSSL_INIT_set_config_file_flags` (alongside `OPENSSL_INIT_set_config_filename`).
   Calling both with a non-default section name and flags that drop

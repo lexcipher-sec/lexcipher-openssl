@@ -181,7 +181,9 @@ fn build_one(
                 // is fetched through the policed classes above.
                 None => AlgMode::Allow,
             };
-            if mode == AlgMode::Deny {
+            // Denied algorithms are left out, except digests: those are exported and
+            // refused at use (ops::Kind::DeniedDigest), so a probe for MD5 still finds it.
+            if mode == AlgMode::Deny && op != OSSL_OP_DIGEST {
                 continue;
             }
             let props = rewrite_props_as(

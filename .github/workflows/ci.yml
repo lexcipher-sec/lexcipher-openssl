@@ -92,7 +92,7 @@ jobs:
     name: hsm debian13 (${{ matrix.token }})
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    container: debian:trixie
+    container: debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
     strategy:
       fail-fast: false
       matrix: { token: [softhsm, nss] }
@@ -109,7 +109,7 @@ jobs:
     name: guard (debian13)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    container: debian:trixie
+    container: debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
     steps:
       - run: apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl gcc libc6-dev pkg-config libssl-dev openssl git python3 >/dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -121,7 +121,7 @@ jobs:
     name: scan (debian13)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    container: debian:trixie
+    container: debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
     steps:
       - run: apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl gcc libc6-dev binutils pkg-config libssl-dev zlib1g-dev libzstd-dev libbrotli-dev openssl git python3 >/dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

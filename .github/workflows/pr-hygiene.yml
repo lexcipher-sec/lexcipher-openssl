@@ -12,7 +12,7 @@ permissions:
 jobs:
   title:
     name: conventional title
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       pull-requests: read
     steps:
@@ -37,7 +37,7 @@ jobs:
     # A fork's pull_request token is read-only, so labels are applied to branches of this
     # repository only.
     if: github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
       pull-requests: write

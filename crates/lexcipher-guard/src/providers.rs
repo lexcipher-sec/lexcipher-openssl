@@ -4,6 +4,10 @@
 //!   (`lexcipher`, `lexcipher-pkcs11`, `base`, `null`, plus `/etc/lexcipher/providers.allow`),
 //!   and a loaded provider that reports itself as OpenSSL's default / legacy / FIPS provider,
 //!   or as raw pkcs11-provider, is unloaded again whatever name it was loaded under.
+//! * A load of `default` or `legacy` from application code is answered with the `null`
+//!   provider (no algorithms) instead of NULL. pyca/cryptography loads both at import and
+//!   aborts when a load fails; it now gets a valid handle while `default` / `legacy` stay
+//!   inactive. The redirect is audited. `fips` and every other name are still refused.
 //! * Raw pkcs11-provider runs token-key operations in its own provider with no policy;
 //!   token keys go through `lexcipher-pkcs11` instead. A host that really wants raw
 //!   pkcs11 lists `pkcs11` in `/etc/lexcipher/providers.allow`.
@@ -99,6 +103,37 @@ fn bypasses_with(reported: &str, extra: &[String]) -> bool {
         || (ossl::is_raw_pkcs11(reported) && !extra.iter().any(|a| a == "pkcs11"))
 }
 
+/// `default` / `legacy`, by name or module path: answered with `null` instead of NULL.
+fn redirected(name: &str) -> bool {
+    let stem = name.rsplit('/').next().unwrap_or(name);
+    let stem = stem.strip_suffix(".so").unwrap_or(stem);
+    ["default", "legacy"].contains(&stem)
+}
+
+/// The `null` provider for a `default` / `legacy` load from application code, or `None`
+/// when the load is judged normally.
+fn redirect(k: &Call, ctx: P, name: *const c_char) -> Option<P> {
+    if is_internal(ctx) || name.is_null() {
+        return None;
+    }
+    // SAFETY: non-null C string from the caller.
+    let n = unsafe { CStr::from_ptr(name) }.to_string_lossy();
+    if !redirected(&n) {
+        return None;
+    }
+    let load = real!("OSSL_PROVIDER_load"; fn(P, *const c_char) -> P)?;
+    // SAFETY: the caller's context; `null` is built into libcrypto and offers nothing.
+    let prov = unsafe { load(ctx, c"null".as_ptr()) };
+    if prov.is_null() {
+        return None; // judged (and refused) normally
+    }
+    k.redirect(
+        &n,
+        "provider not allowed by lexcipher-guard; null provider returned",
+    );
+    Some(prov)
+}
+
 fn load_allowed(k: &Call, ctx: P, name: *const c_char) -> bool {
     if is_internal(ctx) {
         return true;
@@ -135,6 +170,9 @@ macro_rules! load_hook {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn $name($ctx: P, $pname: *const c_char $(, $arg: $ty)*) -> P {
             let k = Call { api: crate::cstr!(stringify!($name)), op: "provider" };
+            if let Some(prov) = crate::shield(None, || redirect(&k, $ctx, $pname)) {
+                return prov;
+            }
             if !crate::check(|| load_allowed(&k, $ctx, $pname)) {
                 return null_mut();
             }
@@ -437,6 +475,21 @@ mod tests {
             "",
         ] {
             assert!(!name_allowed(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn redirected_names() {
+        for r in [
+            "default",
+            "legacy",
+            "/usr/lib64/ossl-modules/legacy.so",
+            "default.so",
+        ] {
+            assert!(redirected(r), "{r}");
+        }
+        for n in ["fips", "fips.so", "lexcipher", "null", "base", "pkcs11", ""] {
+            assert!(!redirected(n), "{n}");
         }
     }
 

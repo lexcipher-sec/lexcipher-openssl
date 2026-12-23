@@ -88,6 +88,11 @@ static EC_KEY *ec_gen(int nid, int *ok) {
 
 /* lexcipher exports a denied digest and refuses it at use, so "served" means hashing
  * works, not that the fetch finds it (a fallback to `default` would hash). */
+/* default / legacy loads are answered with the built-in null provider */
+static int is_null_prov(OSSL_PROVIDER *p) {
+    return p != NULL && strcmp(OSSL_PROVIDER_get0_name(p), "null") == 0;
+}
+
 static int md5_served(OSSL_LIB_CTX *c) {
     EVP_MD *m = EVP_MD_fetch(c, "MD5", NULL);
     unsigned char out[EVP_MAX_MD_SIZE];
@@ -194,9 +199,17 @@ int main(int argc, char **argv) {
     EC_KEY_free(p384);
 
     /* stepping around the provider */
-    check(OSSL_PROVIDER_load(NULL, "default") == NULL, "OSSL_PROVIDER_load(default) refused");
-    check(OSSL_PROVIDER_load(NULL, "legacy") == NULL, "OSSL_PROVIDER_load(legacy) refused");
-    check(OSSL_PROVIDER_try_load(NULL, "default", 1) == NULL, "OSSL_PROVIDER_try_load(default) refused");
+    /* default / legacy: answered with the null provider (pyca/cryptography aborts on NULL);
+     * neither becomes active */
+    check(is_null_prov(OSSL_PROVIDER_load(NULL, "default")), "OSSL_PROVIDER_load(default) answered with null");
+    check(is_null_prov(OSSL_PROVIDER_load(NULL, "legacy")), "OSSL_PROVIDER_load(legacy) answered with null");
+    check(is_null_prov(OSSL_PROVIDER_try_load(NULL, "default", 1)), "OSSL_PROVIDER_try_load(default) answered with null");
+    check(is_null_prov(OSSL_PROVIDER_load(NULL, "/usr/lib64/ossl-modules/legacy.so")), "legacy by module path answered with null");
+    check(!OSSL_PROVIDER_available(NULL, "default"), "default provider not active");
+    check(!OSSL_PROVIDER_available(NULL, "legacy"), "legacy provider not active");
+    OSSL_PROVIDER *rp = OSSL_PROVIDER_load(NULL, "default");
+    check(is_null_prov(rp) && ERR_peek_error() == 0, "redirect leaves no error on the queue");
+    check(OSSL_PROVIDER_load(NULL, "fips") == NULL, "OSSL_PROVIDER_load(fips) still refused");
     check(OSSL_PROVIDER_set_default_search_path(NULL, "/tmp") == 0, "OSSL_PROVIDER_set_default_search_path refused");
     check(!md5_served(NULL), "EVP MD5 still refused in the default context");
 
@@ -210,7 +223,7 @@ int main(int argc, char **argv) {
     /* dlopen + dlsym (Python ctypes, JNI, plugins) */
     void *lib = dlopen(getenv("GUARD_TEST_LIBCRYPTO"), RTLD_NOW);
     OSSL_PROVIDER *(*load)(OSSL_LIB_CTX *, const char *) = lib ? (void *)dlsym(lib, "OSSL_PROVIDER_load") : NULL;
-    check(load && load(NULL, "default") == NULL, "dlsym(handle, OSSL_PROVIDER_load)(default) refused");
+    check(load && is_null_prov(load(NULL, "default")), "dlsym(handle, OSSL_PROVIDER_load)(default) answered with null");
     int (*md5init)(MD5_CTX *) = lib ? (void *)dlsym(lib, "MD5_Init") : NULL;
     check(md5init && md5init(&m5) == 0, "dlsym(handle, MD5_Init) denied");
 

@@ -174,6 +174,15 @@ impl Call {
         }
     }
 
+    /// A refused request answered with a harmless substitute: audited as a denial, but no
+    /// error is raised, because the caller carries on and must not find a stale error on
+    /// the queue (pyca/cryptography treats any queued error as fatal).
+    pub(crate) fn redirect(&self, what: &str, why: &str) {
+        if let Ok(p) = policy() {
+            audit::event(p, false, &self.op(), what, Decision::EnforceDeny, why, None);
+        }
+    }
+
     /// Something the guard refuses regardless of the policy (provider loads etc.).
     pub(crate) fn refuse(&self, what: &str, why: &str) -> bool {
         let p = policy().ok();

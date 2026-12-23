@@ -352,7 +352,9 @@ fn cp_suite12(s: &str) -> Option<(&'static str, &'static str, &'static str)> {
     } else if let Some(r) = s.strip_prefix("ECDHE-RSA-") {
         ("ECDHE", r)
     } else if let Some(r) = s.strip_prefix("DHE-RSA-") {
-        ("DHE", r)
+        // crypto-policies' OpenSSL back-end knows TLS 1.2 DHE only as `DHE-RSA` (kEDH);
+        // a bare `DHE` enables nothing there.
+        ("DHE-RSA", r)
     } else {
         ("RSA", s)
     };
@@ -445,6 +447,19 @@ pub fn pmod(p: &Profile) -> Result<(String, Vec<String>), String> {
             None => errs.push(format!("tls.tls12_ciphers: unknown {s}")),
         }
     }
+    // Without `DHE-RSA` in key_exchange, crypto-policies' OpenSSL back-end emits `-aRSA`,
+    // which also drops every ECDHE-RSA suite.
+    if !kxs.contains(&"DHE-RSA") {
+        for s in t
+            .tls12_ciphers
+            .iter()
+            .filter(|s| s.starts_with("ECDHE-RSA-"))
+        {
+            warns.push(format!(
+                "{s}: crypto-policies keeps RSA-authenticated TLS 1.2 suites only when a DHE-RSA suite is allowed too; it stays off for OpenSSL on EL"
+            ));
+        }
+    }
     // TLS 1.3 key exchange is decided by the groups.
     if groups
         .iter()
@@ -466,12 +481,12 @@ pub fn pmod(p: &Profile) -> Result<(String, Vec<String>), String> {
     }
     let combos = kxs
         .iter()
-        .filter(|k| ["ECDHE", "DHE", "RSA"].contains(k))
+        .filter(|k| ["ECDHE", "DHE-RSA", "RSA"].contains(k))
         .count()
         * ciphers.len();
     if !t.tls12_ciphers.is_empty() && combos > t.tls12_ciphers.len() {
         warns.push(format!(
-            "crypto-policies enables every combination of key exchange × cipher × MAC: the {} TLS 1.2 ciphers in the profile may widen (OpenSSL still gets the exact list via lexcipher's openssl-cnf on non-EL hosts)",
+            "crypto-policies builds suites from key exchange × cipher × MAC × signature: on EL, OpenSSL may offer more or fewer than the {} TLS 1.2 ciphers in the profile (`apply` lists the difference; non-EL hosts get the exact lists from openssl-cnf)",
             t.tls12_ciphers.len()
         ));
     }
@@ -640,6 +655,29 @@ mod tests {
             cp_suite12("AES128-SHA256"),
             Some(("RSA", "AES-128-CBC", "HMAC-SHA2-256"))
         );
+    }
+
+    #[test]
+    fn pmod_rsa_suites_need_dhe_rsa_on_el() {
+        // crypto-policies' OpenSSL back-end emits -aRSA unless key_exchange has DHE-RSA.
+        let p = crate::schema::parse(DEV).unwrap();
+        let (m, w) = pmod(&p).unwrap();
+        assert!(!m.contains("DHE-RSA"), "{m}");
+        assert!(
+            w.iter()
+                .any(|w| w.starts_with("ECDHE-RSA-AES256-GCM-SHA384: crypto-policies keeps")),
+            "{w:?}"
+        );
+        // A listed DHE-RSA suite maps to DHE-RSA (a bare DHE enables nothing there), and
+        // that also keeps the ECDHE-RSA suites.
+        let y = DEV.replace(
+            "tls12_ciphers: [",
+            "tls12_ciphers: [DHE-RSA-AES256-GCM-SHA384, ",
+        );
+        let p = crate::schema::parse(&y).unwrap();
+        let (m, w) = pmod(&p).unwrap();
+        assert!(m.contains("key_exchange@TLS = DHE-RSA "), "{m}");
+        assert!(!w.iter().any(|w| w.contains("RSA-authenticated")), "{w:?}");
     }
 
     #[test]

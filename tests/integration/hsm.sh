@@ -502,7 +502,11 @@ suite_platform() {
   install -m 0755 "$TARGET/release-like/debug/liblexcipher_provider.so" /usr/lib64/ossl-modules/lexcipher.so
   install -d -m 0755 /etc/lexcipher; install -m 0600 "$WORK/pin" /etc/lexcipher/token.pin
   epoch 1; epoch 2; epoch 3
-  ok   "apply --pkcs11 on the real system"                put e1
+  put1()  { put e1 2>"$WORK/apply1.err"; }
+  ok   "apply --pkcs11 on the real system"                put1
+  # crypto-policies builds suites from parts: apply names what OpenSSL really offers
+  # beyond or short of the profile's lists (#68).
+  ok   "  … and reports the TLS suite drift crypto-policies causes" grep -q "TLS suites" "$WORK/apply1.err"
   no   "after: raw pkcs11 is no longer active"            rawon
   ok   "after: lexcipher-pkcs11 is active"                sh -c "$SYS openssl list -providers | grep -q 'pkcs11 keys'"
   ok   "after: the package file is taken over (activate = 0, no provider entry)" sh -c "grep -qx 'activate = 0' $PKG && ! grep -q '^pkcs11 = ' $PKG"

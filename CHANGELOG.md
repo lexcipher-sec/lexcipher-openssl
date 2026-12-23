@@ -7,6 +7,23 @@ schema and the CLI may change in minor releases.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-23
+
+### Security
+
+- lexcipher-guard: a provider bypass is closed. The guard now ignores
+  `OPENSSL_INIT_set_config_appname` and `OPENSSL_INIT_set_config_file_flags` (alongside
+  `OPENSSL_INIT_set_config_filename`). Calling both with a non-default section name and
+  flags that drop `CONF_MFLAGS_DEFAULT_SECTION` (as stock Debian/Ubuntu `node` v18 does
+  with `"nodejs_conf"`, or setting `CONF_MFLAGS_NO_DSO`) skipped `openssl_conf` and fell
+  back to OpenSSL's `default` provider. (#53)
+
+### Known issues
+
+- With the guard, pyca/cryptography (and pyOpenSSL, which uses it) stops at import: it loads
+  OpenSSL's `default` provider and aborts when the guard refuses the load. Do not guard
+  Python programs that import it until #51 is fixed.
+
 ### Performance
 
 - Per-operation overhead of the wrapped operations (MAC, signature, cipher, key exchange,
@@ -94,13 +111,6 @@ schema and the CLI may change in minor releases.
   hash with MD5. Hashing with a denied digest still fails, with an `enforce_deny` audit
   event (rule `table`). `openssl list -digest-algorithms` now shows denied digests under
   lexcipher. Other algorithm classes are unchanged. (#52)
-- lexcipher-guard: ignore `OPENSSL_INIT_set_config_appname` and
-  `OPENSSL_INIT_set_config_file_flags` (alongside `OPENSSL_INIT_set_config_filename`).
-  Calling both with a non-default section name and flags that drop
-  `CONF_MFLAGS_DEFAULT_SECTION` (as stock Debian/Ubuntu `node` v18 does with
-  `"nodejs_conf"`, or setting `CONF_MFLAGS_NO_DSO`) skipped `openssl_conf` and fell back
-  to OpenSSL's `default` provider.
-
 - lexcipher-guard on Debian / Ubuntu: their libcrypto calls its own exported functions
   through the PLT, so the guard also caught libcrypto calling itself. Loading the
   provider spun forever (its inner library context was seeded with the lexcipher
@@ -138,6 +148,8 @@ schema and the CLI may change in minor releases.
   is never silently ignored. Rebuild policies with this `lexcipherctl`; `apply` still reads
   the epoch of an installed v2 / v3 policy for anti-rollback. The YAML `schema_version`
   stays 1 (`dh` is optional).
+  lexcipher-java 0.1.0-alpha.5 reads only v3: hosts that use both need the lexcipher-java
+  release that reads v4.
 
 - **lexcipher-guard no longer allows raw `pkcs11`**: loading it from code, by module path,
   or activating it through a configuration the application loads is refused like
@@ -146,6 +158,8 @@ schema and the CLI may change in minor releases.
 - The EL drop-in now sets `activate = 0` in `[pkcs11_sect]`: the pkcs11-provider package
   activates raw pkcs11 by default, which let token keys bypass the policy.
 
+- Dependencies: `object` 0.41 (the ELF reader behind `lexcipherctl scan`; `Dyn::tag` now
+  returns `DynamicTag`), `libc` 0.2.192, and GitHub Actions updates.
 ### Tests
 
 - HSM edge suite: the parallel-processes check keeps the error of a failing process and
@@ -319,7 +333,8 @@ First public pre-release.
   so not every operation-level rule applies to them. `tests/integration/pkcs11.sh`
   reports these as known gaps.
 
-[Unreleased]: https://github.com/lexcipher-sec/lexcipher-openssl/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/lexcipher-sec/lexcipher-openssl/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/lexcipher-sec/lexcipher-openssl/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/lexcipher-sec/lexcipher-openssl/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/lexcipher-sec/lexcipher-openssl/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/lexcipher-sec/lexcipher-openssl/compare/v0.2.0...v0.2.1

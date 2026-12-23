@@ -217,6 +217,18 @@ fn libssl_section(t: &Tls, optional: bool) -> Result<String, String> {
 /// Section that pkcs11-provider's EL package activates (`/etc/pki/tls/openssl.d/pkcs11-provider.conf`).
 pub const EL_PKCS11_SECTION: &str = "pkcs11_sect";
 
+/// What `apply` writes to crypto-policies' `local.d` on EL. `update-crypto-policies` appends
+/// it to the OpenSSL back-end, which `/etc/pki/tls/openssl.cnf` reads after `openssl.d/`:
+/// unlike a drop-in, it wins whatever order the directory lists its files in (#66).
+pub const EL_CP_LOCAL_CONF: &str = "
+# Appended by crypto-policies from local.d; written by lexcipherctl apply. Read after
+# /etc/pki/tls/openssl.d/, so raw pkcs11 stays off even if the pkcs11-provider package's
+# file is put back, in any directory order.
+[pkcs11_sect]
+activate = 0
+pkcs11-module-block-operations = digest
+";
+
 /// What `apply` writes over the pkcs11-provider package's `openssl.d` file on EL. No
 /// `[provider_sect]` entry: raw pkcs11 is not loaded at all.
 pub const EL_PKCS11_PKG_CONF: &str =

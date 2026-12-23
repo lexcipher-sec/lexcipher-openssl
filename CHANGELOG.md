@@ -9,6 +9,13 @@ schema and the CLI may change in minor releases.
 
 ### Fixed
 
+- lexcipherctl: on Enterprise Linux, raw pkcs11 now stays off when the pkcs11-provider
+  package's `openssl.d` file is put back, whatever order the directory lists its files in.
+  OpenSSL reads `/etc/pki/tls/openssl.d/` unsorted, so the drop-in's `[pkcs11_sect]
+  activate = 0` lost whenever the package file came later (seen on ubuntu-26.04 runners).
+  `apply` also writes `/etc/crypto-policies/local.d/opensslcnf-lexcipher.config`, which
+  crypto-policies appends to its OpenSSL back-end, read after `openssl.d/`; on live EL it
+  now always runs `update-crypto-policies`, also for profiles without `tls:`. (#66)
 - lexcipher-guard: pyca/cryptography (and pyOpenSSL on top of it) imports again. Every
   version loads OpenSSL's `default` and `legacy` providers at import and aborts when a load
   fails, which the guard refused. An application load of `default` or `legacy` (by name or

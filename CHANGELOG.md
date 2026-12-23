@@ -18,6 +18,13 @@ schema and the CLI may change in minor releases.
 
 ### Fixed
 
+- lexcipherctl: on Enterprise Linux, raw pkcs11 now stays off when the pkcs11-provider
+  package's `openssl.d` file is put back, whatever order the directory lists its files in.
+  OpenSSL reads `/etc/pki/tls/openssl.d/` unsorted, so the drop-in's `[pkcs11_sect]
+  activate = 0` lost whenever the package file came later (seen on ubuntu-26.04 runners).
+  `apply` also writes `/etc/crypto-policies/local.d/opensslcnf-lexcipher.config`, which
+  crypto-policies appends to its OpenSSL back-end, read after `openssl.d/`; on live EL it
+  now always runs `update-crypto-policies`, also for profiles without `tls:`. (#66)
 - lexcipherctl: a `DHE-RSA-*` TLS 1.2 suite in the profile now reaches OpenSSL on EL. The
   crypto-policies module listed its key exchange as `DHE`, which the OpenSSL back-end
   ignores; it is now `DHE-RSA`. crypto-policies also drops every RSA-authenticated suite,

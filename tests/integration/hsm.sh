@@ -514,9 +514,23 @@ suite_platform() {
   ok   "after: system openssl signs with the P-384 token key" $SYS openssl dgst -sha384 -sign "${U}ec384;type=private" -out "$WORK/sig" "$WORK/msg"
   t11  "after: system openssl refuses the RSA-2048 token key"
   no   "after: openssl -provider pkcs11 does not bring the bypass back" $SYS openssl dgst -provider pkcs11 -sha256 -sign "${U}rsa2048;type=private" -out "$WORK/sig" "$WORK/msg"
-  # Drift: a package reinstall or an admin puts the original file back.
+  # Drift: a package reinstall or an admin puts the original file back. OpenSSL reads
+  # openssl.d/ in directory order, so a drop-in alone loses half the time (#66); the
+  # crypto-policies local.d file is read after it and keeps raw pkcs11 off in any order.
+  ok   "apply wrote the crypto-policies local.d backstop" grep -qx 'activate = 0' /etc/crypto-policies/local.d/opensslcnf-lexcipher.config
+  ok   "  … and the OpenSSL back-end carries it"         grep -q '^\[pkcs11_sect\]' /etc/crypto-policies/back-ends/opensslcnf.config
   cp "$WORK/pkg.orig" "$PKG"
-  ok   "drift: the reverted package file re-activates raw pkcs11"  rawon
+  no   "drift: the reverted package file does not re-activate raw pkcs11" rawon
+  # The worst case in any directory order: openssl.d's last word activates raw pkcs11
+  # (the package file appended to the end of our drop-in). Only local.d turns it off.
+  OD=$(dirname "$PKG"); CPL=/etc/crypto-policies/local.d/opensslcnf-lexcipher.config
+  cp "$OD/lexcipher.conf" "$WORK/lx.keep"; cat "$WORK/pkg.orig" >> "$OD/lexcipher.conf"
+  no   "  … not even when openssl.d ends with activate = 1 (local.d is read after it)" rawon
+  mv "$CPL" "$WORK/cpl.keep"; update-crypto-policies >/dev/null 2>&1
+  ok   "  … (without the local.d file it would be on)"      rawon
+  mv "$WORK/cpl.keep" "$CPL"; update-crypto-policies >/dev/null 2>&1
+  cp "$WORK/lx.keep" "$OD/lexcipher.conf"
+  no   "  … and off again with it back"                     rawon
   ok   "apply epoch 2 takes the package file over again"  put e2
   no   "  … raw pkcs11 off"                               rawon
   # Rollback swaps every file with its .prev; the package's .prev is now the original.

@@ -28,9 +28,12 @@ use std::process::{Command, Stdio};
 pub const POLICY_DIR: &str = "etc/lexcipher";
 const EL_DROPIN: &str = "etc/pki/tls/openssl.d/lexcipher.conf";
 const EL_PMOD: &str = "etc/crypto-policies/policies/modules/LEXCIPHER.pmod";
+/// Appended by crypto-policies to its OpenSSL back-end, which is read after `openssl.d/`.
+const EL_CP_LOCAL: &str = "etc/crypto-policies/local.d/opensslcnf-lexcipher.config";
 /// The pkcs11-provider package's file. It activates raw pkcs11 for every OpenSSL program,
 /// and a drop-in cannot reliably override it: OpenSSL reads `openssl.d/` in directory
-/// order, so whichever file comes last wins. `apply` takes the file over while it exists
+/// order, so whichever file comes last wins (`EL_CP_LOCAL` is the order-proof backstop
+/// if the file is put back). `apply` takes the file over while it exists
 /// (it is `%config(noreplace)`, so the package keeps the admin's version on upgrade) and
 /// `rollback` restores the package's original.
 const EL_PKCS11_PKG: &str = "etc/pki/tls/openssl.d/pkcs11-provider.conf";
@@ -76,6 +79,7 @@ impl Layout {
         if self.is_el() {
             v.push(self.p(EL_DROPIN));
             v.push(self.p(EL_PMOD));
+            v.push(self.p(EL_CP_LOCAL));
             let pkg = self.p(EL_PKCS11_PKG);
             if pkg.exists() || prev(&pkg).exists() {
                 v.push(pkg);
@@ -348,6 +352,10 @@ pub fn apply(profile: &Profile, policy_path: &str, o: &Opts) -> Result<(), Strin
             }
             files.push((l.p(EL_PMOD), pmod.into_bytes()));
         }
+        files.push((
+            l.p(EL_CP_LOCAL),
+            native::EL_CP_LOCAL_CONF.as_bytes().to_vec(),
+        ));
         if l.p(EL_PKCS11_PKG).exists() {
             files.push((
                 l.p(EL_PKCS11_PKG),
@@ -366,10 +374,11 @@ pub fn apply(profile: &Profile, policy_path: &str, o: &Opts) -> Result<(), Strin
         }
     }
     let _ = std::fs::remove_dir_all(l.staging());
+    // Always on live EL: the local.d file reaches OpenSSL only through the regenerated
+    // back-end, also for a profile without `tls:` (which drops the LEXCIPHER module).
     if l.is_el()
         && l.live
-        && profile.tls.is_some()
-        && let Err(e) = crypto_policies_set(true)
+        && let Err(e) = crypto_policies_set(profile.tls.is_some())
     {
         let _ = undo(&l, &saved);
         let _ = crypto_policies_set(false);

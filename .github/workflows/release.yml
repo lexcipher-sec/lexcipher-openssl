@@ -65,7 +65,7 @@ jobs:
           [ -n "$ANCHORS" ] || { echo "::error::LEXCIPHER_RELEASE_ANCHORS is not set"; exit 1; }
           printf '%s\n' "$ANCHORS" > "$RUNNER_TEMP/anchors.hex"
           echo "LEXCIPHER_TRUST_ANCHORS=$RUNNER_TEMP/anchors.hex" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Build
         run: cargo build --release --locked -p lexcipher-provider -p lexcipher-guard -p lexcipherctl -p lexcipher-auditd
       - name: Release artifact check (no test hooks, no TEST-ONLY anchor)

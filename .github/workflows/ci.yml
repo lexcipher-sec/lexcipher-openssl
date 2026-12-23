@@ -52,7 +52,7 @@ jobs:
     runs-on: ubuntu-24.04
     container: almalinux:10@sha256:ccf217024b3d5e268cc208d1edb384a1edee6359370cf6ea1ecbc42254e57375
     steps:
-      - run: dnf -y -q install gcc openssl openssl-devel pkgconf-pkg-config git binutils procps-ng diffutils findutils python3
+      - run: dnf -y -q install gcc openssl openssl-devel pkgconf-pkg-config git binutils procps-ng diffutils findutils python3 python3-cryptography
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       # Core suite + every example policy through real `openssl` commands and a TLS handshake.
@@ -111,7 +111,7 @@ jobs:
     timeout-minutes: 30
     container: debian:trixie
     steps:
-      - run: apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl gcc libc6-dev pkg-config libssl-dev openssl git python3 >/dev/null
+      - run: apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl gcc libc6-dev pkg-config libssl-dev openssl git python3 python3-cryptography >/dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - run: timeout 900 tests/integration/guard.sh

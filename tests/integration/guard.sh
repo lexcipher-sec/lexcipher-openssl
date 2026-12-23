@@ -62,11 +62,30 @@ if [ -n "$PY" ]; then
     G "$PY" -c 'import hmac; hmac.new(b"k"*16, b"m", "sha256").digest()'
   expect ok   "python hmac with a 32-byte key works" \
     G "$PY" -c 'import hmac; hmac.new(b"k"*32, b"m", "sha256").digest()'
-  expect ok   "python ctypes OSSL_PROVIDER_load(default) refused" \
-    G "$PY" -c 'import ctypes, ctypes.util, sys
+  expect ok   "python ctypes OSSL_PROVIDER_load(default): null provider, default inactive" \
+    G "$PY" -c 'import ctypes, sys
 lib = ctypes.CDLL(sys.argv[1]); lib.OSSL_PROVIDER_load.restype = ctypes.c_void_p
-sys.exit(0 if lib.OSSL_PROVIDER_load(None, b"default") is None else 1)' "$GUARD_TEST_LIBCRYPTO"
+lib.OSSL_PROVIDER_get0_name.restype = ctypes.c_char_p; lib.OSSL_PROVIDER_get0_name.argtypes = [ctypes.c_void_p]
+p = lib.OSSL_PROVIDER_load(None, b"default")
+sys.exit(0 if p and lib.OSSL_PROVIDER_get0_name(p) == b"null" and not lib.OSSL_PROVIDER_available(None, b"default") else 1)' "$GUARD_TEST_LIBCRYPTO"
   expect fail "python _hashlib md5 (OpenSSL) denied"  G "$PY" -c 'import _hashlib; _hashlib.new("md5", b"x")'
+  # pyca/cryptography loads default and legacy at import and aborts if a load fails (#51).
+  if "$PY" -c 'import cryptography.hazmat.bindings._rust' 2>/dev/null; then
+    expect ok   "pyca/cryptography imports under the guard" \
+      G "$PY" -c 'import cryptography.hazmat.bindings._rust'
+    expect ok   "  … default / legacy stay inactive after the import" \
+      G "$PY" -c 'import ctypes, sys, cryptography.hazmat.bindings._rust
+lib = ctypes.CDLL(sys.argv[1])
+sys.exit(1 if lib.OSSL_PROVIDER_available(None, b"default") or lib.OSSL_PROVIDER_available(None, b"legacy") else 0)' "$GUARD_TEST_LIBCRYPTO"
+    expect ok   "  … AES-256-GCM through cryptography works" \
+      G "$PY" -c 'from cryptography.hazmat.primitives.ciphers.aead import AESGCM; AESGCM(b"k"*32).encrypt(b"i"*12, b"x", None)'
+    expect fail "  … AES-128-GCM (denied) is not served by default" \
+      G "$PY" -c 'from cryptography.hazmat.primitives.ciphers.aead import AESGCM; AESGCM(b"k"*16).encrypt(b"i"*12, b"x", None)'
+    expect fail "  … MD5 through cryptography denied" \
+      G "$PY" -c 'from cryptography.hazmat.primitives import hashes; h = hashes.Hash(hashes.MD5()); h.update(b"x"); h.finalize()'
+  else
+    echo "SKIP  pyca/cryptography checks (not installed)"
+  fi
 else
   echo "SKIP  python checks (no python3 with a dynamically linked _hashlib)"
 fi

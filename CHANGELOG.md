@@ -7,6 +7,16 @@ schema and the CLI may change in minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- lexcipher-guard: pyca/cryptography (and pyOpenSSL on top of it) imports again. Every
+  version loads OpenSSL's `default` and `legacy` providers at import and aborts when a load
+  fails, which the guard refused. An application load of `default` or `legacy` (by name or
+  module path) is now answered with OpenSSL's built-in `null` provider, which offers no
+  algorithms: the caller gets a valid handle, `default` / `legacy` stay inactive, nothing is
+  left on the error queue, and the redirect is audited as `enforce_deny`. `fips` and every
+  other name not on the allowlist are still refused. (#51)
+
 ## [0.4.0] - 2026-12-23
 
 ### Security

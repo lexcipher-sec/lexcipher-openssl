@@ -15,7 +15,7 @@ permissions:
 jobs:
   fuzz:
     name: fuzz (policy_bin)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     env:
       CARGO_FUZZ_VERSION: 0.13.2

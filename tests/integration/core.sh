@@ -128,7 +128,8 @@ expect fail "backend mismatch (policy=$BACKEND, cnf=$other) → fail closed" env
 
 # Signed policies with a release-like build: no unsigned policies accepted.
 SIGNED_TARGET="$TARGET/signed-only"
-CARGO_TARGET_DIR="$SIGNED_TARGET" cargo build -q --manifest-path "$ROOT/Cargo.toml" -p lexcipher-provider --features test-policy-path || exit 1
+# cargo embeds its own OpenSSL: under this config it gets no algorithms (#47).
+OPENSSL_CONF=/dev/null CARGO_TARGET_DIR="$SIGNED_TARGET" cargo build -q --manifest-path "$ROOT/Cargo.toml" -p lexcipher-provider --features test-policy-path || exit 1
 KEY="$ROOT/tests/keys/TEST-ONLY-policy-signing.pem"
 "$TARGET/debug/lexcipherctl" build "$WORK/profile.yaml" --out "$WORK/signed.bin" --sign-key "$KEY" 2>/dev/null
 "$TARGET/debug/lexcipherctl" build "$WORK/profile.yaml" --out "$WORK/wrongkey.bin" --sign-key "$ROOT/tests/keys/TEST-ONLY-wrong-key.pem" 2>/dev/null
@@ -139,6 +140,15 @@ expect fail "  … and MD5 still denied under it"                  env $REL LEXC
 expect fail "unsigned policy rejected by a release-like build" env $REL LEXCIPHER_TEST_POLICY_PATH="$WORK/policy.bin" sh -c "echo hi | openssl dgst -sha256"
 expect fail "policy signed by an untrusted key rejected"        env $REL LEXCIPHER_TEST_POLICY_PATH="$WORK/wrongkey.bin" sh -c "echo hi | openssl dgst -sha256"
 expect fail "tampered signed policy rejected"                   env $REL LEXCIPHER_TEST_POLICY_PATH="$WORK/tampered.bin" sh -c "echo hi | openssl dgst -sha256"
+
+# rustup embeds curl + a static OpenSSL that reads OPENSSL_CONF and loads the provider
+# into its own core. Verifying a signed policy there used to mix two libcryptos and
+# crash (#47); the provider now comes up inert in a foreign core.
+if command -v rustup >/dev/null; then
+expect ok   "static OpenSSL (rustup) loads this config: no crash (#47)" env $REL LEXCIPHER_TEST_POLICY_PATH="$WORK/signed.bin" rustup --version
+else
+  echo "SKIP  static OpenSSL check: no rustup"
+fi
 
 echo "== $pass passed, $fail failed =="
 [ $fail -eq 0 ]

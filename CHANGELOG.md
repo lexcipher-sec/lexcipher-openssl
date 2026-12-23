@@ -16,6 +16,14 @@ schema and the CLI may change in minor releases.
   algorithms: the caller gets a valid handle, `default` / `legacy` stay inactive, nothing is
   left on the error queue, and the redirect is audited as `enforce_deny`. `fips` and every
   other name not on the allowlist are still refused. (#51)
+- lexcipher-provider: programs with their own statically linked OpenSSL (rustup and the
+  `cargo` / `rustc` it proxies, and cargo itself) no longer segfault when they read a
+  lexcipher `OPENSSL_CONF`. Such a copy loaded the provider into its own core, and with a
+  signed policy the provider's libcrypto calls bound partly to the executable's exported
+  OpenSSL. The provider now checks, before any libcrypto call, that the core loading it is
+  the libcrypto it links. In a foreign core it comes up inert: it serves no algorithms (so
+  that OpenSSL fails closed, e.g. "library has no ciphers"), and the load is audited as
+  `init_failed` with the reason. Build such tools with `OPENSSL_CONF` unset. (#47)
 
 ## [0.4.0] - 2026-12-23
 

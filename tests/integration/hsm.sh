@@ -439,8 +439,8 @@ suite_rules() {
 suite_platform() {
   echo "-- platform"
   # lexcipher-auditd receives token-key events with prov (dev provider → test socket).
-  # cargo links OpenSSL: keep it off the token config under test (a crash in the
-  # pkcs11 module would take the build down, not the test).
+  # cargo embeds its own OpenSSL: under the config under test it gets no algorithms
+  # (the provider is inert in a foreign core, #47), so build without it.
   OPENSSL_CONF=/dev/null cargo build -q --manifest-path "$ROOT/Cargo.toml" -p lexcipher-auditd || { fail=$((fail+1)); return; }
   "$TARGET/debug/lexcipher-auditd" run --socket "$WORK/audit.sock" --log "$WORK/audit.log" --metrics "$WORK/m.prom" >"$WORK/auditd.out" 2>&1 &
   local D=$!

@@ -62,12 +62,12 @@ fn parse_with<H: FileHeader<Endian = Endianness>>(data: &[u8]) -> Result<Info, S
     if let Some((dyns, link)) = sections.dynamic(e, data).map_err(err)? {
         let strs = sections.strings(e, data, link).map_err(err)?;
         for d in dyns {
-            let tag = d.tag32(e);
-            if (tag == Some(elf::DT_NEEDED) || tag == Some(elf::DT_SONAME))
+            let tag = d.tag(e);
+            if (tag == elf::DT_NEEDED || tag == elf::DT_SONAME)
                 && let Ok(s) = d.string(e, strs)
             {
                 let s = String::from_utf8_lossy(s).into_owned();
-                if tag == Some(elf::DT_NEEDED) {
+                if tag == elf::DT_NEEDED {
                     needed.push(s);
                 } else {
                     soname = s;

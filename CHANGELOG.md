@@ -7,8 +7,22 @@ schema and the CLI may change in minor releases.
 
 ## [Unreleased]
 
+### Added
+
+- lexcipherctl: `apply` on Enterprise Linux reports the TLS suites OpenSSL really offers
+  beyond or short of the profile's lists. crypto-policies builds suites from key exchange ×
+  cipher × MAC, so the system can differ from the profile: allowing AES-128-CCM also
+  enables `TLS_AES_128_CCM_SHA256` and the AES-256-CCM suites (OpenSSL's `AESCCM` covers
+  both). `apply` asks `openssl ciphers -s` after the switch and names both sets; the
+  platform suite checks it on a real EL10 apply. (#68)
+
 ### Fixed
 
+- lexcipherctl: a `DHE-RSA-*` TLS 1.2 suite in the profile now reaches OpenSSL on EL. The
+  crypto-policies module listed its key exchange as `DHE`, which the OpenSSL back-end
+  ignores; it is now `DHE-RSA`. crypto-policies also drops every RSA-authenticated suite,
+  ECDHE-RSA included, unless `DHE-RSA` is allowed: `gen pmod` / `apply` now warn for each
+  ECDHE-RSA suite that stays off for that reason. (#68)
 - lexcipher-guard: pyca/cryptography (and pyOpenSSL on top of it) imports again. Every
   version loads OpenSSL's `default` and `legacy` providers at import and aborts when a load
   fails, which the guard refused. An application load of `default` or `legacy` (by name or

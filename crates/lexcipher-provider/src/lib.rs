@@ -29,6 +29,7 @@ const BUILDINFO: &core::ffi::CStr = match core::ffi::CStr::from_bytes_with_nul(
 
 mod audit;
 mod errors;
+mod foreign;
 mod inner;
 mod keymgmt;
 mod loader;
@@ -117,6 +118,21 @@ pub unsafe extern "C" fn OSSL_provider_init(
     out: *mut *const OSSL_DISPATCH,
     provctx: *mut *mut c_void,
 ) -> c_int {
+    // Before any libcrypto call: a statically linked OpenSSL may be the one loading
+    // us. Come up inert there instead of mixing two libcryptos (see `foreign`).
+    if let Some(obj) = ffi_guard(None, || foreign::foreign_core(in_)) {
+        ffi_guard((), || {
+            audit::init_failed(&format!(
+                "loaded by a foreign OpenSSL core in {obj}; serving no algorithms"
+            ))
+        });
+        // SAFETY: `out`/`provctx` are valid out-pointers supplied by the core.
+        unsafe {
+            *out = foreign::INERT_DISPATCH.0.as_ptr();
+            *provctx = core::ptr::null_mut();
+        }
+        return 1;
+    }
     ffi_guard(0, || match state::ProvState::init(handle, in_) {
         Ok(inner_provctx) => {
             // SAFETY: `out`/`provctx` are valid out-pointers supplied by the core.

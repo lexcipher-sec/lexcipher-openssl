@@ -521,12 +521,16 @@ suite_platform() {
   ok   "  … and the OpenSSL back-end carries it"         grep -q '^\[pkcs11_sect\]' /etc/crypto-policies/back-ends/opensslcnf.config
   cp "$WORK/pkg.orig" "$PKG"
   no   "drift: the reverted package file does not re-activate raw pkcs11" rawon
-  # Swap the directory order of the two files and check again.
-  OD=$(dirname "$PKG"); o1=$(ls -U "$OD" | grep '\.conf$' | tr '\n' ' ')
-  mv "$OD/lexcipher.conf" "$WORK/lx.conf" && mv "$WORK/lx.conf" "$OD/lexcipher.conf"
-  o2=$(ls -U "$OD" | grep '\.conf$' | tr '\n' ' ')
-  report "$([ "$o1" != "$o2" ] && echo 1)" "  … the directory order is now the other one ($o1→ $o2)"
-  no   "  … and raw pkcs11 is still off"                   rawon
+  # The worst case in any directory order: openssl.d's last word activates raw pkcs11
+  # (the package file appended to the end of our drop-in). Only local.d turns it off.
+  OD=$(dirname "$PKG"); CPL=/etc/crypto-policies/local.d/opensslcnf-lexcipher.config
+  cp "$OD/lexcipher.conf" "$WORK/lx.keep"; cat "$WORK/pkg.orig" >> "$OD/lexcipher.conf"
+  no   "  … not even when openssl.d ends with activate = 1 (local.d is read after it)" rawon
+  mv "$CPL" "$WORK/cpl.keep"; update-crypto-policies >/dev/null 2>&1
+  ok   "  … (without the local.d file it would be on)"      rawon
+  mv "$WORK/cpl.keep" "$CPL"; update-crypto-policies >/dev/null 2>&1
+  cp "$WORK/lx.keep" "$OD/lexcipher.conf"
+  no   "  … and off again with it back"                     rawon
   ok   "apply epoch 2 takes the package file over again"  put e2
   no   "  … raw pkcs11 off"                               rawon
   # Rollback swaps every file with its .prev; the package's .prev is now the original.

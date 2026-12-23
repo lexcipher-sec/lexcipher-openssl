@@ -16,7 +16,7 @@
 
 use crate::guard;
 use crate::native;
-use crate::schema::{BackendName, Profile, RuleModeName};
+use crate::schema::{BackendName, Profile, RuleModeName, Tls};
 use lexcipher_format::layout::FORMAT_VERSION;
 use lexcipher_format::parse;
 use lexcipher_format::registry::{self, AlgClass};
@@ -396,6 +396,21 @@ pub fn apply(profile: &Profile, policy_path: &str, o: &Opts) -> Result<(), Strin
             return Err(format!("post-install check failed, rolled back:\n{e}"));
         }
     }
+    // crypto-policies derives suites from key exchange × cipher × MAC × signature, so
+    // OpenSSL on EL may offer more or fewer suites than the profile lists (#68).
+    if l.is_el()
+        && l.live
+        && let Some(t) = &profile.tls
+    {
+        match effective_suites() {
+            Ok((e12, e13)) => {
+                for w in suite_drift(t, &e12, &e13) {
+                    eprintln!("lexcipherctl: warning: {w}");
+                }
+            }
+            Err(e) => eprintln!("lexcipherctl: note: TLS suites not compared: {e}"),
+        }
+    }
     eprintln!(
         "lexcipherctl: installed profile {} epoch {} ({})",
         pl.profile_id(),
@@ -418,6 +433,83 @@ pub fn apply(profile: &Profile, policy_path: &str, o: &Opts) -> Result<(), Strin
         );
     }
     Ok(())
+}
+
+/// TLS 1.2 and TLS 1.3 suites OpenSSL offers with the system configuration
+/// (`openssl ciphers -s`, which applies crypto-policies' `system_default`).
+fn effective_suites() -> Result<(Vec<String>, Vec<String>), String> {
+    let list = |proto: &str| -> Result<Vec<String>, String> {
+        let out = Command::new(openssl())
+            .args(["ciphers", "-s", proto])
+            .env_remove("OPENSSL_CONF")
+            .output()
+            .map_err(|e| format!("openssl ciphers: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "openssl ciphers -s {proto}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .split(':')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect())
+    };
+    let e12 = list("-tls1_2")?
+        .into_iter()
+        .filter(|s| !s.starts_with("TLS_"))
+        .collect();
+    let e13 = list("-tls1_3")?
+        .into_iter()
+        .filter(|s| s.starts_with("TLS_"))
+        .collect();
+    Ok((e12, e13))
+}
+
+/// Differences between the profile's suite lists and what OpenSSL offers, for the
+/// protocols the profile enables. CCM8 is left out: `pmod` already warns that EL cannot
+/// enable it.
+fn suite_drift(t: &Tls, e12: &[String], e13: &[String]) -> Vec<String> {
+    let ccm8 = |s: &String| s.ends_with("-CCM8") || s == "TLS_AES_128_CCM_8_SHA256";
+    let tls12 = t.min_protocol == "TLSv1.2";
+    let tls13 = t.max_protocol.as_deref() != Some("TLSv1.2");
+    let (mut extra, mut missing) = (Vec::new(), Vec::new());
+    for (on, listed, offered) in [
+        (tls12, &t.tls12_ciphers, e12),
+        (tls13, &t.tls13_ciphersuites, e13),
+    ] {
+        if !on {
+            continue;
+        }
+        extra.extend(offered.iter().filter(|s| !listed.contains(s)).cloned());
+        missing.extend(
+            listed
+                .iter()
+                .filter(|s| !ccm8(s) && !offered.contains(s))
+                .cloned(),
+        );
+    }
+    let mut w = Vec::new();
+    if !extra.is_empty() {
+        w.push(format!(
+            "OpenSSL on this host also offers TLS suites the profile does not list: {} (crypto-policies builds suites from key exchange × cipher × MAC)",
+            extra.join(", ")
+        ));
+    }
+    if !missing.is_empty() {
+        let why = if missing.iter().any(|s| s.contains("-RSA-")) {
+            "crypto-policies keeps RSA-authenticated TLS 1.2 suites only when a DHE-RSA suite is allowed too"
+        } else {
+            "crypto-policies left them out"
+        };
+        w.push(format!(
+            "TLS suites in the profile that OpenSSL on this host does not offer: {} ({why})",
+            missing.join(", ")
+        ));
+    }
+    w
 }
 
 type Saved = Vec<(PathBuf, Option<Vec<u8>>)>;
@@ -874,6 +966,47 @@ crypto:
         restore(&l).unwrap();
         assert_eq!(std::fs::read_to_string(&pkg).unwrap(), PKG);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn suite_drift_names_extra_and_missing_suites() {
+        const DEV: &str = include_str!("../../../examples/dev.yaml");
+        let p = crate::schema::parse(DEV).unwrap();
+        let t = p.tls.as_ref().unwrap();
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        // What EL10 offered for examples/dev.yaml plus an AES-128-CCM suite (#68).
+        let mut e12 = t.tls12_ciphers.clone();
+        e12.retain(|c| !c.starts_with("ECDHE-RSA-"));
+        e12.push("ECDHE-ECDSA-AES256-CCM".into());
+        let mut e13 = t.tls13_ciphersuites.clone();
+        e13.push("TLS_AES_128_CCM_SHA256".into());
+        let w = suite_drift(t, &e12, &e13);
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(
+            w[0].contains("ECDHE-ECDSA-AES256-CCM, TLS_AES_128_CCM_SHA256 ("),
+            "{}",
+            w[0]
+        );
+        let rsa: Vec<_> = t
+            .tls12_ciphers
+            .iter()
+            .filter(|c| c.starts_with("ECDHE-RSA-"))
+            .cloned()
+            .collect();
+        assert!(
+            !rsa.is_empty() && w[1].contains(&rsa.join(", ")),
+            "{}",
+            w[1]
+        );
+        // Exactly the profile: nothing to say.
+        assert!(suite_drift(t, &t.tls12_ciphers, &t.tls13_ciphersuites).is_empty());
+        // TLS 1.3-only profile: TLS 1.2 offers are not compared.
+        let p13 =
+            crate::schema::parse(&DEV.replace("min_protocol: TLSv1.2", "min_protocol: TLSv1.3"))
+                .unwrap();
+        let t13 = p13.tls.as_ref().unwrap();
+        assert_eq!(t13.min_protocol, "TLSv1.3");
+        assert!(suite_drift(t13, &s(&["AES128-SHA"]), &t.tls13_ciphersuites).is_empty());
     }
 
     #[test]

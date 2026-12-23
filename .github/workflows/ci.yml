@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # TEST anchor for dev builds; $GITHUB_WORKSPACE is the path inside the container.
       - run: echo "LEXCIPHER_TRUST_ANCHORS=$GITHUB_WORKSPACE/tests/keys/TEST-ONLY-anchors.hex" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with: { components: "rustfmt, clippy" }
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --features lexcipher-provider/dev,lexcipher-guard/dev -- -D warnings
@@ -38,7 +38,7 @@ jobs:
       - run: dnf -y -q install gcc openssl-devel pkgconf-pkg-config git binutils
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: echo "LEXCIPHER_TRUST_ANCHORS=$GITHUB_WORKSPACE/tests/keys/TEST-ONLY-anchors.hex" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       # A real release embeds the production anchor; the job proves that a build without
       # dev features and without the TEST anchor passes the check (and that the check
       # catches the TEST anchor).
@@ -54,7 +54,7 @@ jobs:
     steps:
       - run: dnf -y -q install gcc openssl openssl-devel pkgconf-pkg-config git binutils procps-ng diffutils findutils python3 python3-cryptography
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       # Core suite + every example policy through real `openssl` commands and a TLS handshake.
       - run: tests/all.sh
         env: { SCAN_RESULTS_DIR: "${{ runner.temp }}/scan-results" }
@@ -85,7 +85,7 @@ jobs:
           ${{ matrix.token == 'kryoptic' && 'kryoptic' || '' }}
           ${{ matrix.token == 'nss' && 'nss-softokn nss-tools' || '' }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - run: tests/integration/hsm.sh ${{ matrix.token }} ${{ matrix.suite }}
   # The same token suites on Debian 13 (pkcs11-provider, SoftHSM and NSS from Debian).
   hsm-debian:
@@ -99,7 +99,7 @@ jobs:
     steps:
       - run: apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl gcc libc6-dev pkg-config libssl-dev openssl git procps pkcs11-provider opensc softhsm2 libnss3 libnss3-tools >/dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - run: |
           for s in keys tls system edge rules; do tests/integration/hsm.sh ${{ matrix.token }} $s || f=1; done
           exit ${f:-0}
@@ -113,7 +113,7 @@ jobs:
     steps:
       - run: apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl gcc libc6-dev pkg-config libssl-dev openssl git python3 python3-cryptography >/dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - run: timeout 900 tests/integration/guard.sh
   # `lexcipherctl scan` accuracy corpus on Debian 13, whose libssl-dev ships libcrypto.a:
   # adds the statically linked OpenSSL cases EL10 cannot build.
@@ -125,7 +125,7 @@ jobs:
     steps:
       - run: apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl gcc libc6-dev binutils pkg-config libssl-dev zlib1g-dev libzstd-dev libbrotli-dev openssl git python3 >/dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - run: timeout 900 tests/integration/scan.sh
         env: { SCAN_RESULTS_DIR: "${{ runner.temp }}/scan-results" }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -140,7 +140,7 @@ jobs:
     steps:
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends gcc libc6-dev libssl-dev openssl patchelf binutils fapolicyd >/dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - run: timeout 900 tests/integration/guard-apply.sh
   # The same commands over a staged root (--root) on EL10: dry run, state, drift, rollback.
   guard-apply-el10:
@@ -151,7 +151,7 @@ jobs:
     steps:
       - run: dnf -y -q install epel-release && dnf -y -q install gcc git binutils diffutils findutils python3 patchelf
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - run: timeout 900 tests/integration/guard-apply-root.sh
   containers:
     name: containers (${{ matrix.line }})
